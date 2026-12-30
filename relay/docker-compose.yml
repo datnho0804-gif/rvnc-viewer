@@ -1,0 +1,9 @@
+services:
+  rvnc-relay:
+    build: .
+    container_name: rvnc-relay
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    environment:
+      - PORT=8080

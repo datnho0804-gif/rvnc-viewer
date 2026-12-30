@@ -1,0 +1,17 @@
+{
+  "name": "rvnc-relay",
+  "version": "1.0.0",
+  "description": "RVNC Internet Relay Server & Host Agent for tunneling VNC/RFB over WebSocket without router port-forwarding",
+  "type": "module",
+  "scripts": {
+    "start:relay": "node src/relay-server.mjs",
+    "start:host": "node src/host-agent.mjs",
+    "test": "node --test test/relay.test.mjs"
+  },
+  "dependencies": {
+    "ws": "^8.18.0"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  }
+}
