@@ -17,6 +17,7 @@ abstract final class RfbConstants {
   static const int msgKeyEvent = 4;
   static const int msgPointerEvent = 5;
   static const int msgClientCutText = 6;
+  static const int msgSetDesktopSize = 251;
 
   // Server-to-client message types
   static const int msgFramebufferUpdate = 0;
@@ -32,7 +33,13 @@ abstract final class RfbConstants {
   static const int encZlib = 6;
   static const int encZrle = 16;
   static const int encCursor = -239;
+
+  /// Where the computer's own mouse pointer is: the first is sent by TightVNC,
+  /// UltraVNC and LibVNCServer, the second (defined by VMware) by TigerVNC.
+  static const int encPointerPos = -232;
+  static const int encVmwareCursorPosition = 0x574d5666;
   static const int encDesktopSize = -223;
+  static const int encExtendedDesktopSize = -308;
 
   // Pointer button masks
   static const int buttonLeft = 1 << 0;
@@ -176,6 +183,25 @@ class RfbPixelFormat {
   }
 
   int get cPixelSize => uses3ByteCPixel ? 3 : bytesPerPixel;
+
+  /// Converts a wire pixel to opaque RGBA8888 packed the way a [Uint32List]
+  /// view over an RGBA byte buffer stores it on little-endian hosts.
+  int toRgbaWord(int pixel, Uint32List colourMap) {
+    if (!trueColor) {
+      final c = pixel < colourMap.length ? colourMap[pixel] : 0;
+      return 0xff000000 |
+          ((c >> 8) & 0xff) << 16 |
+          ((c >> 16) & 0xff) << 8 |
+          ((c >> 24) & 0xff);
+    }
+    final r = _to8Bit((pixel >> redShift) & redMax, redMax);
+    final g = _to8Bit((pixel >> greenShift) & greenMax, greenMax);
+    final b = _to8Bit((pixel >> blueShift) & blueMax, blueMax);
+    return 0xff000000 | (b << 16) | (g << 8) | r;
+  }
+
+  static int _to8Bit(int value, int max) =>
+      max == 255 ? value : (max > 0 ? (value * 255) ~/ max : 0);
 
   bool get isNativeRgba32 =>
       trueColor &&
@@ -323,6 +349,14 @@ class RfbPixelFormat {
   }
 }
 
+/// The mouse pointer was moved on the computer itself.
+class RfbPointerPosition {
+  const RfbPointerPosition(this.x, this.y);
+
+  final int x;
+  final int y;
+}
+
 /// Cursor bitmap received via RFB Cursor pseudo-encoding (-239).
 class RfbCursor {
   const RfbCursor({
@@ -340,10 +374,32 @@ class RfbCursor {
   final Uint8List rgbaPixels;
 }
 
+/// What went wrong, so the UI can offer the right next step.
+enum RfbErrorKind {
+  /// Anything without a more specific kind.
+  other,
+
+  /// The machine could not be reached, or the link dropped.
+  network,
+
+  /// The server refused the password.
+  wrongPassword,
+
+  /// The server is temporarily refusing us after too many attempts.
+  lockedOut,
+
+  /// The server only offers security types this app does not implement.
+  unsupportedSecurity,
+
+  /// The user backed out, for example by dismissing the password prompt.
+  cancelled,
+}
+
 /// Exception thrown when an RFB stream ends or encounters a protocol error.
 class RfbException implements Exception {
-  const RfbException(this.message);
+  const RfbException(this.message, {this.kind = RfbErrorKind.other});
   final String message;
+  final RfbErrorKind kind;
 
   @override
   String toString() => message;
@@ -370,8 +426,12 @@ class RfbByteReader {
 
   Completer<void>? _waiter;
   int _wantedBytes = 0;
+  final Stopwatch _waitClock = Stopwatch();
 
   int get totalBytesRead => _totalBytesRead;
+
+  /// Total time spent blocked on the network, in microseconds.
+  int get waitedMicros => _waitClock.elapsedMicroseconds;
   bool get isClosed => _closed;
 
   void _onData(Uint8List chunk) {
@@ -392,7 +452,7 @@ class RfbByteReader {
     final w = _waiter;
     _waiter = null;
     if (w != null && !w.isCompleted) {
-      w.completeError(RfbException('Lỗi đường truyền: $error'));
+      w.completeError(_streamFailure());
     }
   }
 
@@ -401,21 +461,32 @@ class RfbByteReader {
     final w = _waiter;
     _waiter = null;
     if (w != null && !w.isCompleted) {
-      w.completeError(const RfbException('Kết nối đã bị đóng bởi máy chủ.'));
+      w.completeError(_streamFailure());
     }
+  }
+
+  RfbException _streamFailure() {
+    final error = _streamError;
+    if (error is RfbException) return error;
+    return RfbException(
+      error == null
+          ? 'Máy đích đã đóng kết nối.'
+          : 'Đường truyền bị ngắt giữa chừng.',
+      kind: RfbErrorKind.network,
+    );
   }
 
   Future<void> _ensureAvailable(int count) async {
     if (_available >= count) return;
-    if (_closed) {
-      if (_streamError != null) {
-        throw RfbException('Lỗi đường truyền: $_streamError');
-      }
-      throw const RfbException('Kết nối đã bị đóng bởi máy chủ.');
-    }
+    if (_closed) throw _streamFailure();
     _wantedBytes = count;
     _waiter = Completer<void>();
-    await _waiter!.future;
+    _waitClock.start();
+    try {
+      await _waiter!.future;
+    } finally {
+      _waitClock.stop();
+    }
   }
 
   Future<Uint8List> readBytes(int count) async {

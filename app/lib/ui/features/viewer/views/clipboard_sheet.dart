@@ -1,198 +1,146 @@
+import 'dart:async';
+
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../view_models/viewer_view_model.dart';
 
-/// Two-way Clipboard synchronization modal sheet for sending and receiving text.
-class ClipboardSheet extends StatefulWidget {
-  const ClipboardSheet({super.key, required this.viewModel});
-
-  final ViewerViewModel viewModel;
-
-  @override
-  State<ClipboardSheet> createState() => _ClipboardSheetState();
+/// Moves text between this device and the remote computer. Returns a message
+/// about what was done, or null.
+Future<String?> showClipboardSheet(
+  BuildContext context,
+  ViewerViewModel viewModel,
+) async {
+  viewModel.markClipboardSeen();
+  final data = await Clipboard.getData(Clipboard.kTextPlain);
+  if (!context.mounted) return null;
+  return showModalBottomSheet<String>(
+    context: context,
+    isScrollControlled: true,
+    useSafeArea: true,
+    builder: (_) => _ClipboardSheet(
+      viewModel: viewModel,
+      initialText: data?.text ?? '',
+    ),
+  );
 }
 
-class _ClipboardSheetState extends State<ClipboardSheet> {
-  final TextEditingController _sendCtrl = TextEditingController();
+class _ClipboardSheet extends StatefulWidget {
+  const _ClipboardSheet({required this.viewModel, required this.initialText});
+
+  final ViewerViewModel viewModel;
+  final String initialText;
 
   @override
-  void initState() {
-    super.initState();
-    widget.viewModel.markClipboardRead();
-  }
+  State<_ClipboardSheet> createState() => _ClipboardSheetState();
+}
+
+class _ClipboardSheetState extends State<_ClipboardSheet> {
+  late final TextEditingController _text =
+      TextEditingController(text: widget.initialText);
 
   @override
   void dispose() {
-    _sendCtrl.dispose();
+    _text.dispose();
     super.dispose();
   }
 
+  void _close(String message) => Navigator.of(context).pop(message);
+
   @override
   Widget build(BuildContext context) {
-    return ListenableBuilder(
-      listenable: widget.viewModel,
-      builder: (context, _) {
-        final vm = widget.viewModel;
-        final bottomInset = MediaQuery.of(context).viewInsets.bottom;
-
-        return Padding(
-          padding: EdgeInsets.only(bottom: bottomInset),
-          child: SafeArea(
-            child: SingleChildScrollView(
-              padding: const EdgeInsets.all(20),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
+    final theme = Theme.of(context);
+    final received = widget.viewModel.remoteClipboard;
+    final canSend = _text.text.isNotEmpty;
+    return Padding(
+      padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(context).bottom),
+      child: SafeArea(
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.fromLTRB(24, 0, 24, 20),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: <Widget>[
+              Text('Gửi chữ sang máy tính', style: theme.textTheme.titleMedium),
+              const SizedBox(height: 10),
+              TextField(
+                controller: _text,
+                minLines: 2,
+                maxLines: 5,
+                onChanged: (_) => setState(() {}),
+                decoration: const InputDecoration(
+                  hintText: 'Nhập hoặc dán chữ vào đây',
+                ),
+              ),
+              const SizedBox(height: 12),
+              Row(
                 children: <Widget>[
-                  Row(
-                    children: <Widget>[
-                      const Icon(Icons.content_paste_go_rounded),
-                      const SizedBox(width: 10),
-                      Text(
-                        'Đồng bộ Clipboard 2 chiều',
-                        style: Theme.of(context)
-                            .textTheme
-                            .titleMedium
-                            ?.copyWith(fontWeight: FontWeight.w700),
-                      ),
-                      const Spacer(),
-                      IconButton(
-                        icon: const Icon(Icons.close),
-                        onPressed: () => Navigator.of(context).pop(),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 12),
-                  // Incoming from remote machine
-                  Text(
-                    'Nhận từ máy tính từ xa',
-                    style: Theme.of(context)
-                        .textTheme
-                        .labelLarge
-                        ?.copyWith(fontWeight: FontWeight.w600),
-                  ),
-                  const SizedBox(height: 6),
-                  Container(
-                    width: double.infinity,
-                    padding: const EdgeInsets.all(12),
-                    decoration: BoxDecoration(
-                      color: Theme.of(context)
-                          .colorScheme
-                          .surfaceContainerHighest
-                          .withValues(alpha: 0.55),
-                      borderRadius: BorderRadius.circular(12),
-                    ),
-                    child: Text(
-                      vm.remoteClipboard.isEmpty
-                          ? 'Chưa nhận văn bản nào từ máy tính từ xa.'
-                          : vm.remoteClipboard,
-                      maxLines: 4,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                  ),
-                  const SizedBox(height: 8),
-                  Align(
-                    alignment: Alignment.centerRight,
-                    child: OutlinedButton.icon(
-                      onPressed: vm.remoteClipboard.isEmpty
-                          ? null
-                          : () async {
-                              await vm.copyRemoteClipboardToPhone();
-                              if (!context.mounted) return;
-                              ScaffoldMessenger.of(context).showSnackBar(
-                                const SnackBar(
-                                  content: Text('Đã chép vào bộ nhớ điện thoại'),
-                                ),
-                              );
-                            },
-                      icon: const Icon(Icons.copy_rounded, size: 18),
-                      label: const Text('Chép vào điện thoại'),
-                    ),
-                  ),
-                  const Divider(height: 24),
-                  // Outgoing to remote machine
-                  Text(
-                    'Gửi văn bản lên máy tính từ xa',
-                    style: Theme.of(context)
-                        .textTheme
-                        .labelLarge
-                        ?.copyWith(fontWeight: FontWeight.w600),
-                  ),
-                  const SizedBox(height: 8),
-                  TextField(
-                    controller: _sendCtrl,
-                    maxLines: 3,
-                    decoration: const InputDecoration(
-                      hintText: 'Nhập hoặc dán nội dung muốn gửi lên máy xa...',
-                    ),
-                  ),
-                  const SizedBox(height: 10),
-                  Row(
-                    children: <Widget>[
-                      Expanded(
-                        child: OutlinedButton.icon(
-                          onPressed: () async {
-                            final sent = await vm.pullPhoneClipboardAndSend();
-                            if (!context.mounted) return;
-                            if (sent == null) {
-                              ScaffoldMessenger.of(context).showSnackBar(
-                                const SnackBar(
-                                  content: Text(
-                                    'Bộ nhớ tạm của điện thoại đang trống.',
-                                  ),
-                                ),
-                              );
-                            } else {
-                              _sendCtrl.text = sent;
-                              ScaffoldMessenger.of(context).showSnackBar(
-                                SnackBar(
-                                  content: Text(
-                                    'Đã gửi ${sent.length} ký tự lên máy xa!',
-                                  ),
-                                ),
-                              );
+                  Expanded(
+                    child: FilledButton(
+                      onPressed: canSend
+                          ? () {
+                              widget.viewModel.typeText(_text.text);
+                              _close('Đã gõ vào máy tính');
                             }
-                          },
-                          icon: const Icon(Icons.smartphone_rounded, size: 18),
-                          label: const Text('Dán từ điện thoại'),
-                        ),
-                      ),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: FilledButton.icon(
-                          onPressed: () {
-                            final text = _sendCtrl.text;
-                            if (text.isEmpty) return;
-                            vm.sendClipboardToRemote(text);
-                            ScaffoldMessenger.of(context).showSnackBar(
-                              const SnackBar(
-                                content: Text('Đã gửi Clipboard lên máy xa'),
-                              ),
-                            );
-                            Navigator.of(context).pop();
-                          },
-                          icon: const Icon(Icons.send_rounded, size: 18),
-                          label: const Text('Gửi lên máy xa'),
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 10),
-                  SwitchListTile(
-                    contentPadding: EdgeInsets.zero,
-                    title: const Text('Tự động đồng bộ về điện thoại'),
-                    subtitle: const Text(
-                      'Tự lưu vào bộ nhớ điện thoại khi bạn Copy trên máy xa',
+                          : null,
+                      child: const Text('Gõ vào ngay'),
                     ),
-                    value: vm.autoSyncClipboard,
-                    onChanged: vm.setAutoSyncClipboard,
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: OutlinedButton(
+                      onPressed: canSend
+                          ? () {
+                              widget.viewModel.sendClipboard(_text.text);
+                              _close('Đã gửi. Bấm Ctrl+V trên máy tính để dán');
+                            }
+                          : null,
+                      child: const Text('Gửi để dán'),
+                    ),
                   ),
                 ],
               ),
-            ),
+              const SizedBox(height: 8),
+              Text(
+                '"Gõ vào ngay" gõ từng chữ tại con trỏ, hợp với tiếng Việt và '
+                'ô đăng nhập.',
+                style: theme.textTheme.bodySmall,
+              ),
+              const Divider(height: 36),
+              Text('Chữ từ máy tính', style: theme.textTheme.titleMedium),
+              const SizedBox(height: 8),
+              if (received.isEmpty)
+                Text(
+                  'Bấm Copy trên máy tính, chữ sẽ hiện ở đây.',
+                  style: theme.textTheme.bodySmall,
+                )
+              else ...<Widget>[
+                Text(received, maxLines: 6, overflow: TextOverflow.ellipsis),
+                const SizedBox(height: 12),
+                OutlinedButton.icon(
+                  onPressed: () {
+                    unawaited(
+                      Clipboard.setData(ClipboardData(text: received)),
+                    );
+                    _close('Đã chép về điện thoại');
+                  },
+                  icon: const Icon(Icons.copy_rounded),
+                  label: const Text('Chép về điện thoại'),
+                ),
+              ],
+              const SizedBox(height: 8),
+              ListenableBuilder(
+                listenable: widget.viewModel,
+                builder: (_, _) => SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('Tự chép về điện thoại'),
+                  value: widget.viewModel.autoSyncClipboard,
+                  onChanged: widget.viewModel.setAutoSyncClipboard,
+                ),
+              ),
+            ],
           ),
-        );
-      },
+        ),
+      ),
     );
   }
 }

@@ -36,10 +36,26 @@ class DirectTcpRfbTransport implements RfbTransport {
       socket.setOption(SocketOption.tcpNoDelay, true);
       return DirectTcpRfbTransport._(socket, '$host:$port');
     } on SocketException catch (e) {
-      throw RfbException('Không thể kết nối tới $host:$port (${e.message})');
-    } on TimeoutException {
-      throw RfbException('Quá thời gian kết nối tới $host:$port.');
+      throw RfbException(
+        _explain(e, host, port),
+        kind: RfbErrorKind.network,
+      );
     }
+  }
+
+  /// Turns an OS error into what to check on the remote computer.
+  static String _explain(SocketException e, String host, int port) {
+    final code = e.osError?.errorCode;
+    if (code == 111 || code == 61 || code == 10061) {
+      return 'Máy $host đang bật nhưng không có VNC Server ở cổng $port. '
+          'Mở VNC Server trên máy đó, hoặc kiểm tra lại số cổng.';
+    }
+    if (e.message.contains('host lookup')) {
+      return 'Không tìm thấy máy tên "$host". Thử nhập địa chỉ IP thay cho '
+          'tên máy.';
+    }
+    return 'Máy $host không trả lời. Kiểm tra máy đang bật, cùng mạng Wi-Fi '
+        'với thiết bị này, và tường lửa đã cho phép cổng $port.';
   }
 
   @override
@@ -53,10 +69,10 @@ class DirectTcpRfbTransport implements RfbTransport {
   @override
   Future<void> close() async {
     try {
-      await _socket.close();
-    } catch (_) {
-      _socket.destroy();
-    }
+      // Let queued input reach the server, but do not hang on a dead link.
+      await _socket.close().timeout(const Duration(milliseconds: 500));
+    } catch (_) {}
+    _socket.destroy();
   }
 }
 
@@ -135,9 +151,17 @@ class WebSocketRelayRfbTransport implements RfbTransport {
       ws = await WebSocket.connect(uri.toString()).timeout(timeout);
       ws.pingInterval = const Duration(seconds: 20);
     } on TimeoutException {
-      throw RfbException('Quá thời gian kết nối tới máy chủ Relay (${uri.host}).');
+      throw RfbException(
+        'Máy chủ Relay ${uri.host} không trả lời. Kiểm tra địa chỉ Relay và '
+        'kết nối Internet.',
+        kind: RfbErrorKind.network,
+      );
     } catch (e) {
-      throw RfbException('Không thể kết nối máy chủ Relay (${uri.host}): $e');
+      throw RfbException(
+        'Không kết nối được tới máy chủ Relay ${uri.host}. Kiểm tra địa chỉ '
+        'Relay và kết nối Internet.',
+        kind: RfbErrorKind.network,
+      );
     }
 
     final controller = StreamController<Uint8List>();
@@ -167,7 +191,10 @@ class WebSocketRelayRfbTransport implements RfbTransport {
               } else if (type == 'peer_disconnected') {
                 if (!controller.isClosed) {
                   controller.addError(
-                    const RfbException('Máy chủ Host ở đầu xa đã ngắt kết nối.'),
+                    const RfbException(
+                      'Host Agent trên máy đích đã ngắt kết nối.',
+                      kind: RfbErrorKind.network,
+                    ),
                   );
                   controller.close();
                 }
@@ -204,7 +231,8 @@ class WebSocketRelayRfbTransport implements RfbTransport {
         if (!readyCompleter.isCompleted) {
           readyCompleter.completeError(
             const RfbException(
-              'Máy chủ Relay đóng kết nối trước khi ghép đôi với Host.',
+              'Máy chủ Relay đóng kết nối trước khi gặp được máy đích.',
+              kind: RfbErrorKind.network,
             ),
           );
         }
@@ -218,7 +246,9 @@ class WebSocketRelayRfbTransport implements RfbTransport {
       await readyCompleter.future.timeout(
         timeout,
         onTimeout: () => throw const RfbException(
-          'Hết thời gian chờ máy đích (Host) phản hồi trên Relay.',
+          'Máy đích chưa trả lời qua Relay. Kiểm tra Host Agent trên máy đó '
+          'còn chạy và mã 9 số còn đúng.',
+          kind: RfbErrorKind.network,
         ),
       );
     } catch (_) {

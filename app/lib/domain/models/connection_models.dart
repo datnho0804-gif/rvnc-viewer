@@ -1,4 +1,4 @@
-import 'dart:convert';
+import '../connection_address.dart';
 
 /// Connection transport mode for a remote desktop entry.
 enum ConnectionMode {
@@ -12,15 +12,9 @@ enum ConnectionMode {
   demo;
 
   String get label => switch (this) {
-        ConnectionMode.direct => 'Trực tiếp (IP/LAN)',
-        ConnectionMode.relay => 'Relay (Internet)',
-        ConnectionMode.demo => 'Mô phỏng (Demo)',
-      };
-
-  String get shortBadge => switch (this) {
-        ConnectionMode.direct => 'LAN',
-        ConnectionMode.relay => 'RELAY',
-        ConnectionMode.demo => 'DEMO',
+        ConnectionMode.direct => 'Trực tiếp',
+        ConnectionMode.relay => 'Qua Relay',
+        ConnectionMode.demo => 'Dùng thử',
       };
 
   static ConnectionMode fromName(String? value) {
@@ -40,16 +34,16 @@ enum QualityPreset {
 
   String get label => switch (this) {
         QualityPreset.auto => 'Tự động',
-        QualityPreset.high => 'Cao (32-bit)',
-        QualityPreset.medium => 'Trung bình (16-bit)',
-        QualityPreset.low => 'Tiết kiệm (8-bit)',
+        QualityPreset.high => 'Cao nhất',
+        QualityPreset.medium => 'Vừa',
+        QualityPreset.low => 'Tiết kiệm',
       };
 
   String get description => switch (this) {
-        QualityPreset.auto => 'Cân bằng độ nét và tốc độ theo băng thông thực tế',
-        QualityPreset.high => 'Màu chuẩn 32-bit sắc nét, phù hợp mạng LAN/Wi-Fi mạnh',
-        QualityPreset.medium => 'Màu 16-bit RGB565, giảm ~50% lưu lượng mạng',
-        QualityPreset.low => 'Màu 8-bit RGB332, mượt ngay cả trên 4G/Relay chậm',
+        QualityPreset.auto => 'Màu đầy đủ 32-bit, chỉ giảm xuống 16-bit khi mạng quá chậm',
+        QualityPreset.high => 'Luôn giữ màu đầy đủ 32-bit',
+        QualityPreset.medium => 'Màu 16-bit, tốn khoảng nửa dữ liệu so với cao nhất',
+        QualityPreset.low => 'Màu 8-bit, dành cho mạng rất yếu',
       };
 
   static QualityPreset fromName(String? value) {
@@ -66,15 +60,15 @@ enum InputMode {
   directTouch;
 
   String get label => switch (this) {
-        InputMode.touchpad => 'Bàn di chuột (Touchpad)',
+        InputMode.touchpad => 'Bàn di chuột',
         InputMode.directTouch => 'Chạm trực tiếp',
       };
 
   String get hint => switch (this) {
         InputMode.touchpad =>
-          'Vuốt để di con trỏ • Chạm 1 ngón: chuột trái • 2 ngón: chuột phải • Kéo 2 ngón: cuộn',
+          'Vuốt để di con trỏ như bàn di chuột trên laptop',
         InputMode.directTouch =>
-          'Chạm trực tiếp vào vị trí trên màn hình • Chụm 2 ngón để thu phóng',
+          'Chạm đâu nhấp đó, như màn hình cảm ứng',
       };
 
   static InputMode fromName(String? value) {
@@ -93,7 +87,7 @@ enum ScalingMode {
 
   String get label => switch (this) {
         ScalingMode.fit => 'Vừa màn hình',
-        ScalingMode.actualSize => 'Tỷ lệ 1:1',
+        ScalingMode.actualSize => 'Điểm ảnh 1:1',
         ScalingMode.fill => 'Lấp đầy',
       };
 
@@ -145,28 +139,11 @@ class SavedConnection {
 
   /// Human-readable target subtitle shown on address book cards.
   String get displayTarget => switch (mode) {
-        ConnectionMode.direct => port == 5900 ? host : '$host::$port',
+        ConnectionMode.direct => ConnectionAddress.formatHost(host, port),
         ConnectionMode.relay =>
-          'ID ${_formatRoomId(relayRoomId)}${relayServerUrl.isNotEmpty ? ' • ${_hostFromUrl(relayServerUrl)}' : ''}',
-        ConnectionMode.demo => '127.0.0.1 (Máy chủ RFB mô phỏng nội bộ)',
+          'Relay ${ConnectionAddress.formatRelayCode(relayRoomId)}',
+        ConnectionMode.demo => 'Không cần mạng',
       };
-
-  static String _formatRoomId(String raw) {
-    final clean = raw.replaceAll(RegExp(r'[^a-zA-Z0-9]'), '');
-    if (clean.length == 9) {
-      return '${clean.substring(0, 3)}-${clean.substring(3, 6)}-${clean.substring(6)}';
-    }
-    return raw.isEmpty ? 'Chưa đặt ID' : raw;
-  }
-
-  static String _hostFromUrl(String url) {
-    try {
-      final uri = Uri.parse(url);
-      return uri.host.isNotEmpty ? uri.host : url;
-    } catch (_) {
-      return url;
-    }
-  }
 
   SavedConnection copyWith({
     String? id,
@@ -255,27 +232,33 @@ class SavedConnection {
       notes: (json['notes'] as String?) ?? '',
     );
   }
-
-  String toJsonString() => jsonEncode(toJson());
 }
 
 /// Global application preferences persisted in local storage.
 class AppSettings {
   const AppSettings({
-    this.defaultRelayUrl = 'wss://relay.example.com/ws',
+    this.defaultRelayUrl = '',
     this.defaultInputMode = InputMode.touchpad,
     this.defaultQuality = QualityPreset.auto,
     this.autoSyncClipboard = true,
     this.themeModeIndex = 0, // 0: system, 1: light, 2: dark
     this.touchpadSensitivity = 1.35,
+    this.listLayout = false,
   });
 
+  /// Placeholder that versions up to 1.0.2 saved as if it were a real server.
+  static const String _oldPlaceholderRelay = 'wss://relay.example.com/ws';
+
+  /// Empty until the user sets up a relay server.
   final String defaultRelayUrl;
   final InputMode defaultInputMode;
   final QualityPreset defaultQuality;
   final bool autoSyncClipboard;
   final int themeModeIndex;
   final double touchpadSensitivity;
+
+  /// Whether the home screen shows computers as rows instead of screens.
+  final bool listLayout;
 
   AppSettings copyWith({
     String? defaultRelayUrl,
@@ -284,6 +267,7 @@ class AppSettings {
     bool? autoSyncClipboard,
     int? themeModeIndex,
     double? touchpadSensitivity,
+    bool? listLayout,
   }) {
     return AppSettings(
       defaultRelayUrl: defaultRelayUrl ?? this.defaultRelayUrl,
@@ -292,6 +276,7 @@ class AppSettings {
       autoSyncClipboard: autoSyncClipboard ?? this.autoSyncClipboard,
       themeModeIndex: themeModeIndex ?? this.themeModeIndex,
       touchpadSensitivity: touchpadSensitivity ?? this.touchpadSensitivity,
+      listLayout: listLayout ?? this.listLayout,
     );
   }
 
@@ -302,18 +287,20 @@ class AppSettings {
         'autoSyncClipboard': autoSyncClipboard,
         'themeModeIndex': themeModeIndex,
         'touchpadSensitivity': touchpadSensitivity,
+        'listLayout': listLayout,
       };
 
   factory AppSettings.fromJson(Map<String, dynamic> json) {
+    final relayUrl = (json['defaultRelayUrl'] as String?) ?? '';
     return AppSettings(
-      defaultRelayUrl:
-          (json['defaultRelayUrl'] as String?) ?? 'wss://relay.example.com/ws',
+      defaultRelayUrl: relayUrl == _oldPlaceholderRelay ? '' : relayUrl,
       defaultInputMode: InputMode.fromName(json['defaultInputMode'] as String?),
       defaultQuality: QualityPreset.fromName(json['defaultQuality'] as String?),
       autoSyncClipboard: (json['autoSyncClipboard'] as bool?) ?? true,
       themeModeIndex: (json['themeModeIndex'] as num?)?.toInt() ?? 0,
       touchpadSensitivity:
           (json['touchpadSensitivity'] as num?)?.toDouble() ?? 1.35,
+      listLayout: (json['listLayout'] as bool?) ?? false,
     );
   }
 }
@@ -330,6 +317,7 @@ class VncSessionStats {
     this.desktopName = '',
     this.protocolVersion = '',
     this.bitsPerPixel = 32,
+    this.canResizeDesktop = false,
   });
 
   final int width;
@@ -342,6 +330,9 @@ class VncSessionStats {
   final String protocolVersion;
   final int bitsPerPixel;
 
+  /// Whether the remote machine can change its resolution on request.
+  final bool canResizeDesktop;
+
   String get formattedBandwidth {
     if (bytesPerSecond >= 1024 * 1024) {
       return '${(bytesPerSecond / (1024 * 1024)).toStringAsFixed(1)} MB/s';
@@ -351,6 +342,8 @@ class VncSessionStats {
     }
     return '$bytesPerSecond B/s';
   }
+
+  String get latencyText => latencyMs < 1 ? '< 1 ms' : '$latencyMs ms';
 
   VncSessionStats copyWith({
     int? width,
@@ -362,6 +355,7 @@ class VncSessionStats {
     String? desktopName,
     String? protocolVersion,
     int? bitsPerPixel,
+    bool? canResizeDesktop,
   }) {
     return VncSessionStats(
       width: width ?? this.width,
@@ -373,6 +367,7 @@ class VncSessionStats {
       desktopName: desktopName ?? this.desktopName,
       protocolVersion: protocolVersion ?? this.protocolVersion,
       bitsPerPixel: bitsPerPixel ?? this.bitsPerPixel,
+      canResizeDesktop: canResizeDesktop ?? this.canResizeDesktop,
     );
   }
 }
