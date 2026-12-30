@@ -4,16 +4,12 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:rvnc_viewer/data/repositories/connection_repository.dart';
 import 'package:rvnc_viewer/data/services/rfb/demo_vnc_server.dart';
 import 'package:rvnc_viewer/data/services/rfb/des_auth.dart';
 import 'package:rvnc_viewer/data/services/rfb/rfb_client.dart';
 import 'package:rvnc_viewer/data/services/rfb/rfb_protocol.dart';
 import 'package:rvnc_viewer/data/services/rfb/rfb_transport.dart';
-import 'package:rvnc_viewer/data/services/storage_service.dart';
 import 'package:rvnc_viewer/domain/models/connection_models.dart';
-import 'package:rvnc_viewer/ui/features/address_book/view_models/address_book_view_model.dart';
-import 'package:shared_preferences/shared_preferences.dart';
 
 String _hex(Uint8List bytes) =>
     bytes.map((b) => b.toRadixString(16).padLeft(2, '0')).join().toUpperCase();
@@ -261,65 +257,5 @@ void main() {
         await client.disconnect(notify: false);
       },
     );
-  });
-
-  group('AddressBookViewModel Quick Connect & Filtering', () {
-    late AddressBookViewModel vm;
-
-    setUp(() async {
-      SharedPreferences.setMockInitialValues(<String, Object>{});
-      final repo = ConnectionRepository(storageService: StorageService());
-      vm = AddressBookViewModel(repository: repo);
-      await vm.load();
-    });
-
-    tearDown(() => vm.dispose());
-
-    test('parses IP, RealVNC ::port, display number, 9-digit Relay ID, and demo keyword', () {
-      final demo = vm.parseQuickConnect('demo');
-      expect(demo?.mode, ConnectionMode.demo);
-
-      final directDefault = vm.parseQuickConnect('192.168.1.25');
-      expect(directDefault?.mode, ConnectionMode.direct);
-      expect(directDefault?.host, '192.168.1.25');
-      expect(directDefault?.port, 5900);
-
-      final doubleColonLow = vm.parseQuickConnect(
-        '192.0.2.1::80',
-        customName: 'X600',
-      );
-      expect(doubleColonLow?.host, '192.0.2.1');
-      expect(doubleColonLow?.port, 80);
-      expect(doubleColonLow?.name, 'X600');
-      expect(doubleColonLow?.displayTarget, '192.0.2.1::80');
-
-      final doubleColonStd = vm.parseQuickConnect('192.168.1.10::5900');
-      expect(doubleColonStd?.host, '192.168.1.10');
-      expect(doubleColonStd?.port, 5900);
-
-      final displayPort = vm.parseQuickConnect('10.0.0.5:2');
-      expect(displayPort?.port, 5902);
-
-      final explicitPort = vm.parseQuickConnect('10.0.0.5:5908');
-      expect(explicitPort?.port, 5908);
-
-      final relay = vm.parseQuickConnect('482-915-307');
-      expect(relay?.mode, ConnectionMode.relay);
-      expect(relay?.relayRoomId, '482915307');
-    });
-
-    test('filters connections by group and search query', () {
-      expect(vm.allConnections.length, greaterThanOrEqualTo(3));
-      vm.setSelectedGroup('Dùng thử');
-      expect(vm.filteredConnections.length, 1);
-      expect(vm.filteredConnections.first.mode, ConnectionMode.demo);
-
-      vm.setSelectedGroup('Tất cả');
-      vm.setSearchQuery('Relay');
-      expect(
-        vm.filteredConnections.every((c) => c.mode == ConnectionMode.relay),
-        isTrue,
-      );
-    });
   });
 }

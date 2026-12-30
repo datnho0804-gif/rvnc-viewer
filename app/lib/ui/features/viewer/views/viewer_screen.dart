@@ -1,862 +1,550 @@
+import 'dart:async';
 import 'dart:math' as math;
-import 'dart:ui' as ui;
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../../data/repositories/connection_repository.dart';
-import '../../../../data/services/rfb/rfb_protocol.dart';
 import '../../../../domain/models/connection_models.dart';
 import '../../../core/theme/app_theme.dart';
-import '../../../core/widgets/rvnc_logo.dart';
+import '../logic/hardware_keys.dart';
+import '../logic/typing_buffer.dart';
 import '../view_models/viewer_view_model.dart';
 import 'clipboard_sheet.dart';
-import 'session_settings_sheet.dart';
-import 'special_keys_bar.dart';
+import 'session_sheet.dart';
+import 'widgets/key_panel.dart';
+import 'widgets/remote_view.dart';
+import 'widgets/session_overlay.dart';
+import 'widgets/touchpad.dart';
 
-/// Full-screen interactive VNC Remote Desktop Viewer screen.
-class ViewerScreen extends StatefulWidget {
+/// How a session ended, for the screen that opened it.
+enum ViewerExit { closed, edit }
+
+/// The remote session. Upright, the picture sits above a laptop-like
+/// touchpad. Sideways, it fills the screen next to a slim rail.
+class ViewerScreen extends StatelessWidget {
   const ViewerScreen({
     super.key,
     required this.connection,
     required this.repository,
-    this.runtimePassword,
   });
 
   final SavedConnection connection;
   final ConnectionRepository repository;
-  final String? runtimePassword;
 
   @override
-  State<ViewerScreen> createState() => _ViewerScreenState();
+  Widget build(BuildContext context) {
+    // Remote screens are easiest on the eyes in dark surroundings, so a
+    // session is dark whatever the app theme is.
+    return Theme(
+      data: AppTheme.dark,
+      child: _Session(connection: connection, repository: repository),
+    );
+  }
 }
 
-class _ViewerScreenState extends State<ViewerScreen> {
-  static const String _sentinel = '\u200B';
+class _Session extends StatefulWidget {
+  const _Session({required this.connection, required this.repository});
 
-  late final ViewerViewModel _vm;
-  final FocusNode _keyboardFocusNode = FocusNode();
-  final TextEditingController _keyboardCtrl =
-      TextEditingController(text: _sentinel);
+  final SavedConnection connection;
+  final ConnectionRepository repository;
 
-  bool _showControls = true;
-  bool _showSpecialKeys = false;
-  bool _showQuickMouse = true;
-  bool _keyboardVisible = false;
-  int _lastSeenBellCount = 0;
+  @override
+  State<_Session> createState() => _SessionState();
+}
 
-  // Viewport zoom & pan
-  double _zoom = 1.0;
-  Offset _panOffset = Offset.zero;
-  double _gestureStartZoom = 1.0;
-  Offset _lastFocalPoint = Offset.zero;
-  int _activePointers = 0;
-  Size _viewportSize = Size.zero;
+class _SessionState extends State<_Session>
+    with WidgetsBindingObserver {
+  static const Duration _exitWindow = Duration(seconds: 2);
+
+  late final ViewerViewModel _vm = ViewerViewModel(
+    connection: widget.connection,
+    repository: widget.repository,
+  );
+
+  final FocusNode _rootFocus = FocusNode(debugLabel: 'viewer');
+  late final FocusNode _typingFocus =
+      FocusNode(debugLabel: 'typing', onKeyEvent: _onKey);
+  final TypingBuffer _typing = TypingBuffer();
+  late final TextEditingController _typed =
+      TextEditingController.fromValue(_typing.initialValue);
+  late final HardwareKeys _keys = HardwareKeys(_vm.sendHardwareKey);
+
+  final ValueNotifier<String?> _message = ValueNotifier<String?>(null);
+  Timer? _messageTimer;
+  DateTime? _backPressedAt;
+  bool _showKeys = false;
+  bool _railHidden = false;
+  double _keyboardHeight = 0;
+  bool? _immersive;
+  bool _hadPicture = false;
+
+  bool get _keyboardOpen => _typingFocus.hasFocus;
 
   @override
   void initState() {
     super.initState();
-    _vm = ViewerViewModel(
-      connection: widget.connection,
-      repository: widget.repository,
-      runtimePassword: widget.runtimePassword,
-      onPasswordPrompt: _promptVncPassword,
-    );
-    _vm.addListener(_onViewModelChanged);
-    _vm.connect();
-    SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
-  }
-
-  Future<PasswordPromptResult?> _promptVncPassword(String machineName) async {
-    if (!mounted) return null;
-    final passCtrl = TextEditingController();
-    var remember = true;
-    var obscure = true;
-
-    final result = await showDialog<PasswordPromptResult>(
-      context: context,
-      barrierDismissible: false,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setDialogState) => AlertDialog(
-          title: const Text('Yêu cầu xác thực VNC'),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: <Widget>[
-              Text(
-                'Nhập mật khẩu để kết nối tới "$machineName":',
-                style: Theme.of(ctx).textTheme.bodyMedium,
-              ),
-              const SizedBox(height: 12),
-              TextField(
-                controller: passCtrl,
-                obscureText: obscure,
-                autofocus: true,
-                decoration: InputDecoration(
-                  labelText: 'Mật khẩu VNC',
-                  suffixIcon: IconButton(
-                    icon: Icon(
-                      obscure
-                          ? Icons.visibility_outlined
-                          : Icons.visibility_off_outlined,
-                    ),
-                    onPressed: () => setDialogState(() => obscure = !obscure),
-                  ),
-                ),
-                onSubmitted: (_) => Navigator.of(ctx).pop(
-                  PasswordPromptResult(
-                    password: passCtrl.text,
-                    remember: remember,
-                  ),
-                ),
-              ),
-              const SizedBox(height: 6),
-              CheckboxListTile(
-                contentPadding: EdgeInsets.zero,
-                controlAffinity: ListTileControlAffinity.leading,
-                title: const Text('Nhớ mật khẩu cho lần sau'),
-                value: remember,
-                onChanged: (v) =>
-                    setDialogState(() => remember = v ?? true),
-              ),
-            ],
-          ),
-          actions: <Widget>[
-            TextButton(
-              onPressed: () => Navigator.of(ctx).pop(),
-              child: const Text('HỦY'),
-            ),
-            FilledButton(
-              onPressed: () => Navigator.of(ctx).pop(
-                PasswordPromptResult(
-                  password: passCtrl.text,
-                  remember: remember,
-                ),
-              ),
-              child: const Text('TIẾP TỤC'),
-            ),
-          ],
-        ),
-      ),
-    );
-    passCtrl.dispose();
-    return result;
+    WidgetsBinding.instance.addObserver(this);
+    _typingFocus.addListener(_onTypingFocusChanged);
+    _vm
+      ..addListener(_onSessionChanged)
+      ..typingMoved.addListener(_restartTyping);
+    unawaited(_vm.connect());
   }
 
   @override
   void dispose() {
-    SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
-    _vm.removeListener(_onViewModelChanged);
-    _vm.dispose();
-    _keyboardFocusNode.dispose();
-    _keyboardCtrl.dispose();
+    WidgetsBinding.instance.removeObserver(this);
+    _messageTimer?.cancel();
+    _vm.typingMoved.removeListener(_restartTyping);
+    _vm
+      ..removeListener(_onSessionChanged)
+      ..dispose();
+    _typingFocus.dispose();
+    _rootFocus.dispose();
+    _typed.dispose();
+    _message.dispose();
+    unawaited(SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge));
     super.dispose();
   }
 
-  void _onViewModelChanged() {
+  // ===== App and session events =====
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    switch (state) {
+      case AppLifecycleState.resumed:
+        _vm.setInBackground(false);
+      case AppLifecycleState.paused || AppLifecycleState.hidden:
+        _keys.releaseAll();
+        _vm.setInBackground(true);
+      case AppLifecycleState.inactive || AppLifecycleState.detached:
+        break;
+    }
+  }
+
+  @override
+  void didChangeMetrics() {
     if (!mounted) return;
-    if (_vm.bellCount != _lastSeenBellCount) {
-      _lastSeenBellCount = _vm.bellCount;
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          duration: Duration(seconds: 2),
-          content: Row(
-            children: <Widget>[
-              Icon(Icons.notifications_active_rounded, color: Colors.amber),
-              SizedBox(width: 8),
-              Text('Tín hiệu chuông (Bell) từ máy tính từ xa'),
-            ],
-          ),
-        ),
-      );
+    final view = View.of(context);
+    final height = view.viewInsets.bottom / view.devicePixelRatio;
+    // The keyboard was closed with its own button or the back gesture.
+    if (_keyboardHeight > 50 && height == 0 && _keyboardOpen) _hideKeyboard();
+    _keyboardHeight = height;
+  }
+
+  void _onSessionChanged() {
+    if (_vm.hasPicture != _hadPicture) {
+      _hadPicture = _vm.hasPicture;
+      // Physical keys go to the remote computer, or to the password field.
+      _hadPicture ? _rootFocus.requestFocus() : _rootFocus.unfocus();
     }
+    setState(() {});
   }
 
-  void _resetZoom() {
-    setState(() {
-      _zoom = 1.0;
-      _panOffset = Offset.zero;
-    });
+  void _say(String message) {
+    _message.value = message;
+    _messageTimer?.cancel();
+    _messageTimer =
+        Timer(const Duration(milliseconds: 2600), () => _message.value = null);
   }
 
-  double _computeBaseScale(Size viewport, int rw, int rh) {
-    if (rw <= 0 || rh <= 0 || viewport.width <= 0 || viewport.height <= 0) {
-      return 1.0;
-    }
-    final sx = viewport.width / rw;
-    final sy = viewport.height / rh;
-    return switch (_vm.scalingMode) {
-      ScalingMode.fit => math.min(sx, sy),
-      ScalingMode.fill => math.max(sx, sy),
-      ScalingMode.actualSize => 1.0,
-    };
+  // ===== Keyboard =====
+
+  void _onTypingFocusChanged() {
+    _restartTyping();
+    if (!_typingFocus.hasFocus && _vm.hasPicture) _rootFocus.requestFocus();
+    setState(() {});
   }
 
-  Rect _computeDisplayRect(Size viewport, int rw, int rh) {
-    final effScale = _computeBaseScale(viewport, rw, rh) * _zoom;
-    final dw = rw * effScale;
-    final dh = rh * effScale;
-    final left = (viewport.width - dw) / 2 + _panOffset.dx;
-    final top = (viewport.height - dh) / 2 + _panOffset.dy;
-    return Rect.fromLTWH(left, top, dw, dh);
-  }
-
-  Offset? _localToRemote(Offset local) {
-    final rw = _vm.remoteWidth;
-    final rh = _vm.remoteHeight;
-    if (rw <= 0 || rh <= 0 || _viewportSize == Size.zero) return null;
-    final rect = _computeDisplayRect(_viewportSize, rw, rh);
-    if (rect.width <= 0 || rect.height <= 0) return null;
-    final rx = (local.dx - rect.left) * rw / rect.width;
-    final ry = (local.dy - rect.top) * rh / rect.height;
-    return Offset(
-      rx.clamp(0, (rw - 1).toDouble()),
-      ry.clamp(0, (rh - 1).toDouble()),
-    );
-  }
-
-  void _toggleSoftKeyboard() {
-    setState(() => _keyboardVisible = !_keyboardVisible);
-    if (_keyboardVisible) {
-      _resetSentinel();
-      _keyboardFocusNode.requestFocus();
+  void _toggleKeyboard() {
+    if (_keyboardOpen) {
+      _hideKeyboard();
     } else {
-      _keyboardFocusNode.unfocus();
+      _showKeys = false;
+      _typingFocus.requestFocus();
     }
   }
 
-  void _resetSentinel() {
-    _keyboardCtrl.value = const TextEditingValue(
-      text: _sentinel,
-      selection: TextSelection.collapsed(offset: 1),
-    );
-  }
+  void _hideKeyboard() => _rootFocus.requestFocus();
 
-  void _onHiddenTextChanged(String value) {
-    if (value.isEmpty) {
-      _vm.sendBackspace();
-      _resetSentinel();
-      return;
-    }
-    final stripped = value.replaceAll(_sentinel, '');
-    if (stripped.isNotEmpty) {
-      _vm.sendTypedText(stripped);
-      _resetSentinel();
+  void _toggleKeys() => setState(() {
+        _showKeys = !_showKeys;
+        if (_showKeys && _keyboardOpen) _hideKeyboard();
+      });
+
+  void _restartTyping() {
+    _typing.reset();
+    if (_typed.value != _typing.initialValue) {
+      _typed.value = _typing.initialValue;
     }
   }
 
-  Future<void> _handleCaptureScreenshot() async {
-    final res = await _vm.captureScreenshot();
+  void _onTyped(String text) {
+    _vm.type(_typing.update(text));
+    if (_typing.shouldReset(_typed.value)) _restartTyping();
+  }
+
+  KeyEventResult _onKey(FocusNode node, KeyEvent event) =>
+      _vm.isConnected && _keys.handle(event, typing: _keyboardOpen)
+          ? KeyEventResult.handled
+          : KeyEventResult.ignored;
+
+  // ===== Actions =====
+
+  void _leave([ViewerExit how = ViewerExit.closed]) =>
+      Navigator.of(context).pop(how);
+
+  /// Swiping in from the edge is easy to do by accident on the touchpad, so
+  /// the back gesture closes panels first and then has to be repeated.
+  void _onBack(bool didPop, Object? _) {
+    if (didPop) return;
+    if (!_vm.hasPicture) {
+      _leave();
+    } else if (_keyboardOpen) {
+      _hideKeyboard();
+    } else if (_showKeys) {
+      _toggleKeys();
+    } else {
+      final now = DateTime.now();
+      final last = _backPressedAt;
+      if (last != null && now.difference(last) < _exitWindow) {
+        _leave();
+      } else {
+        _backPressedAt = now;
+        _say('Quay lại lần nữa để ngắt kết nối');
+      }
+    }
+  }
+
+  void _switchMode() {
+    final next = _vm.usesTouchpad ? InputMode.directTouch : InputMode.touchpad;
+    _vm.setInputMode(next);
+    _say(next.hint);
+  }
+
+  Future<void> _openClipboard() async {
+    final message = await showClipboardSheet(context, _vm);
+    if (message != null && mounted) _say(message);
+  }
+
+  Future<void> _openMore() async {
+    final action = await showSessionSheet(context, _vm);
     if (!mounted) return;
-    if (res == null) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Chưa có khung hình nào để chụp.')),
-      );
-      return;
+    switch (action) {
+      case SessionAction.disconnect:
+        _leave();
+      case SessionAction.screenshot:
+        final where = await _vm.saveScreenshot();
+        if (!mounted) return;
+        _say(where == null ? 'Chưa lưu được ảnh' : 'Đã lưu ảnh vào $where');
+      case null:
+        break;
     }
-    await showDialog<void>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: const Row(
-          children: <Widget>[
-            Icon(Icons.photo_camera_rounded),
-            SizedBox(width: 8),
-            Text('Đã chụp ảnh màn hình'),
-          ],
+  }
+
+  List<_Tool> get _tools => <_Tool>[
+        _Tool(
+          Icons.keyboard_rounded,
+          'Bàn phím',
+          _vm.viewOnly ? null : _toggleKeyboard,
+          active: _keyboardOpen,
         ),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: <Widget>[
-            ClipRRect(
-              borderRadius: BorderRadius.circular(10),
-              child: Image.memory(
-                res.bytes,
-                height: 190,
-                fit: BoxFit.contain,
-              ),
-            ),
-            const SizedBox(height: 10),
-            Text(
-              res.savedFile != null
-                  ? 'Đã lưu tệp PNG:\n${res.savedFile!.path}'
-                  : 'Đã chụp ảnh (${(res.bytes.length / 1024).toStringAsFixed(0)} KB)',
-              style: Theme.of(context).textTheme.bodySmall,
-            ),
-          ],
+        _Tool(
+          Icons.keyboard_command_key_rounded,
+          'Phím tắt',
+          _vm.viewOnly ? null : _toggleKeys,
+          active: _showKeys,
         ),
-        actions: <Widget>[
-          FilledButton(
-            onPressed: () => Navigator.of(context).pop(),
-            child: const Text('Đóng'),
-          ),
-        ],
-      ),
-    );
-  }
+        if (_vm.viewOnly)
+          _Tool(Icons.visibility_outlined, 'Chỉ xem', _switchMode)
+        else if (_vm.usesTouchpad)
+          _Tool(Icons.mouse_outlined, 'Bàn di', _switchMode)
+        else
+          _Tool(Icons.touch_app_outlined, 'Chạm', _switchMode),
+        _Tool(
+          Icons.content_paste_rounded,
+          'Sao chép',
+          _vm.viewOnly ? null : _openClipboard,
+          dot: _vm.hasNewClipboard,
+        ),
+        _Tool(Icons.tune_rounded, 'Thêm', _openMore),
+      ];
 
-  Future<void> _handleExit() async {
-    await _vm.disconnectAndSaveThumbnail();
-    if (mounted) Navigator.of(context).pop(true);
-  }
+  // ===== Layout =====
 
-  void _openClipboardSheet() {
-    showModalBottomSheet<void>(
-      context: context,
-      isScrollControlled: true,
-      builder: (_) => ClipboardSheet(viewModel: _vm),
-    );
-  }
-
-  void _openSettingsSheet() {
-    showModalBottomSheet<void>(
-      context: context,
-      isScrollControlled: true,
-      builder: (_) => SessionSettingsSheet(
-        viewModel: _vm,
-        onResetZoom: _resetZoom,
-        onDisconnect: _handleExit,
+  void _setImmersive(bool on) {
+    if (_immersive == on) return;
+    _immersive = on;
+    unawaited(
+      SystemChrome.setEnabledSystemUIMode(
+        on ? SystemUiMode.immersiveSticky : SystemUiMode.edgeToEdge,
       ),
     );
   }
 
   @override
   Widget build(BuildContext context) {
-    return PopScope(
-      canPop: false,
-      onPopInvokedWithResult: (didPop, _) {
-        if (!didPop) _handleExit();
-      },
-      child: Scaffold(
-        backgroundColor: AppTheme.viewerCanvasBg,
-        resizeToAvoidBottomInset: true,
-        body: ListenableBuilder(
-          listenable: _vm,
-          builder: (context, _) {
-            return Stack(
+    final size = MediaQuery.sizeOf(context);
+    final sideways = size.width > size.height;
+    _setImmersive(sideways && _vm.hasPicture);
+
+    return AnnotatedRegion<SystemUiOverlayStyle>(
+      value: AppTheme.systemBars(Brightness.dark),
+      child: PopScope<Object?>(
+        canPop: false,
+        onPopInvokedWithResult: _onBack,
+        child: Focus(
+          focusNode: _rootFocus,
+          onKeyEvent: _onKey,
+          child: Material(
+            color: Theme.of(context).colorScheme.surface,
+            child: Stack(
               children: <Widget>[
-                // Hidden off-screen TextField bridging Android IME soft keyboard
-                Positioned(
-                  left: -200,
-                  top: -200,
-                  width: 120,
-                  height: 40,
-                  child: TextField(
-                    focusNode: _keyboardFocusNode,
-                    controller: _keyboardCtrl,
-                    autocorrect: false,
-                    enableSuggestions: false,
-                    keyboardType: TextInputType.text,
-                    textInputAction: TextInputAction.send,
-                    onChanged: _onHiddenTextChanged,
-                    onSubmitted: (_) {
-                      _vm.sendSpecialKey(RfbKeySyms.returnKey);
-                      _resetSentinel();
-                      _keyboardFocusNode.requestFocus();
-                    },
-                  ),
-                ),
-
-                // Main remote framebuffer viewport
+                if (_vm.hasPicture) ...<Widget>[
+                  _typingField(),
+                  if (sideways) _sideways(context) else _upright(context),
+                ],
                 Positioned.fill(
-                  child: LayoutBuilder(
-                    builder: (context, constraints) {
-                      _viewportSize = constraints.biggest;
-                      return _buildViewport(constraints.biggest);
-                    },
-                  ),
-                ),
-
-                // Connecting / Error full-screen overlay
-                if (_vm.state == ViewerConnectionState.connecting)
-                  _buildConnectingOverlay(),
-                if (_vm.state == ViewerConnectionState.error ||
-                    _vm.state == ViewerConnectionState.disconnected)
-                  _buildErrorOverlay(),
-
-                // Top floating HUD toolbar
-                if (_vm.state == ViewerConnectionState.connected)
-                  Positioned(
-                    top: 0,
-                    left: 0,
-                    right: 0,
-                    child: SafeArea(
-                      bottom: false,
-                      child: _showControls
-                          ? _buildTopToolbar()
-                          : _buildCollapsedPill(),
+                  child: IgnorePointer(
+                    ignoring: _vm.hasPicture,
+                    child: AnimatedSwitcher(
+                      duration: const Duration(milliseconds: 260),
+                      child: _vm.hasPicture
+                          ? const SizedBox.expand()
+                          : SessionOverlay(
+                              viewModel: _vm,
+                              onClose: _leave,
+                              onEdit: () => _leave(ViewerExit.edit),
+                            ),
                     ),
                   ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
 
-                // View-only indicator pill
-                if (_vm.state == ViewerConnectionState.connected &&
-                    _vm.viewOnly)
-                  Positioned(
-                    top: _showControls ? 72 : 16,
-                    left: 16,
-                    child: SafeArea(
-                      bottom: false,
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 10,
-                          vertical: 5,
-                        ),
-                        decoration: BoxDecoration(
-                          color: AppTheme.warningAmber.withValues(alpha: 0.92),
-                          borderRadius: BorderRadius.circular(20),
-                        ),
-                        child: const Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: <Widget>[
-                            Icon(
-                              Icons.visibility_rounded,
-                              size: 14,
-                              color: Colors.black87,
-                            ),
-                            SizedBox(width: 5),
-                            Text(
-                              'CHỈ XEM',
-                              style: TextStyle(
-                                color: Colors.black87,
-                                fontSize: 11,
-                                fontWeight: FontWeight.w800,
-                              ),
-                            ),
-                          ],
+  /// Receives what the on-screen keyboard types. Never visible.
+  Widget _typingField() {
+    return Positioned(
+      left: 0,
+      top: 0,
+      width: 1,
+      height: 1,
+      child: ExcludeSemantics(
+        child: IgnorePointer(
+          child: Opacity(
+            opacity: 0,
+            child: TextField(
+              controller: _typed,
+              focusNode: _typingFocus,
+              onChanged: _onTyped,
+              keyboardType: TextInputType.multiline,
+              maxLines: null,
+              autocorrect: false,
+              enableInteractiveSelection: false,
+              showCursor: false,
+              decoration: null,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _upright(BuildContext context) {
+    final insets = MediaQuery.viewInsetsOf(context).bottom;
+    final padding = MediaQuery.viewPaddingOf(context);
+    final covered = math.max(0.0, insets - padding.bottom);
+    final keyboard = _keyboardOpen;
+    return Padding(
+      padding: EdgeInsets.only(
+        top: padding.top,
+        bottom: padding.bottom + covered,
+      ),
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final screenHeight =
+              constraints.maxHeight + covered - _TopBar.height;
+          final withPad = _vm.usesTouchpad;
+          final full = Size(
+            constraints.maxWidth,
+            withPad
+                ? _pictureHeight(constraints.maxWidth, screenHeight)
+                : screenHeight - _BottomBar.height,
+          );
+          final picture = _Picture(
+            viewModel: _vm,
+            message: _message,
+            fitArea: full,
+          );
+          return Column(
+            children: <Widget>[
+              _TopBar(viewModel: _vm, onBack: _leave),
+              if (withPad && !keyboard) ...<Widget>[
+                SizedBox(height: full.height, child: picture),
+                Expanded(
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(12, 12, 12, 8),
+                    child: Touchpad(viewModel: _vm),
+                  ),
+                ),
+              ] else
+                Expanded(child: picture),
+              if (keyboard)
+                KeyStrip(viewModel: _vm, onHide: _hideKeyboard)
+              else if (_showKeys)
+                KeyPanel(viewModel: _vm),
+              if (!keyboard) _BottomBar(tools: _tools),
+            ],
+          );
+        },
+      ),
+    );
+  }
+
+  /// As tall as the picture needs, within what leaves room for the touchpad
+  /// and for zooming in.
+  double _pictureHeight(double width, double available) {
+    final s = _vm.stats.value;
+    final natural = s.width == 0 ? 0.0 : width * s.height / s.width;
+    return natural.clamp(available * 0.32, available * 0.56);
+  }
+
+  Widget _sideways(BuildContext context) {
+    final insets = MediaQuery.viewInsetsOf(context).bottom;
+    final padding = MediaQuery.paddingOf(context);
+    final railWidth = _railHidden ? 0.0 : _Rail.width;
+    return Padding(
+      padding: EdgeInsets.only(
+        left: padding.left,
+        right: padding.right,
+        bottom: insets,
+      ),
+      child: Stack(
+        children: <Widget>[
+          Row(
+            children: <Widget>[
+              if (!_railHidden)
+                _Rail(
+                  tools: _tools,
+                  onBack: _leave,
+                  onHide: () => setState(() => _railHidden = true),
+                ),
+              Expanded(
+                child: LayoutBuilder(
+                  builder: (context, constraints) => Column(
+                    children: <Widget>[
+                      Expanded(
+                        child: _Picture(
+                          viewModel: _vm,
+                          message: _message,
+                          fitArea: Size(
+                            constraints.maxWidth,
+                            constraints.maxHeight + insets,
+                          ),
                         ),
                       ),
-                    ),
+                      if (_keyboardOpen)
+                        KeyStrip(viewModel: _vm, onHide: _hideKeyboard)
+                      else if (_showKeys)
+                        KeyPanel(
+                          viewModel: _vm,
+                          compact: MediaQuery.sizeOf(context).height < 560,
+                        ),
+                    ],
                   ),
-
-                // Quick mobile mouse control dock (right edge)
-                if (_vm.state == ViewerConnectionState.connected &&
-                    _showControls &&
-                    _showQuickMouse &&
-                    !_vm.viewOnly)
-                  Positioned(
-                    right: 12,
-                    bottom: _showSpecialKeys ? 110 : 22,
-                    child: SafeArea(
-                      top: false,
-                      child: _buildQuickMouseDock(),
-                    ),
-                  ),
-
-                // Special Keys Bar docked at bottom
-                if (_vm.state == ViewerConnectionState.connected &&
-                    _showSpecialKeys)
-                  Positioned(
-                    left: 0,
-                    right: 0,
-                    bottom: 0,
-                    child: SpecialKeysBar(viewModel: _vm),
-                  ),
-              ],
-            );
-          },
-        ),
-      ),
-    );
-  }
-
-  Widget _buildViewport(Size viewport) {
-    final rw = _vm.remoteWidth;
-    final rh = _vm.remoteHeight;
-    final displayRect = _computeDisplayRect(viewport, rw, rh);
-
-    return GestureDetector(
-      behavior: HitTestBehavior.opaque,
-      onScaleStart: (details) {
-        _gestureStartZoom = _zoom;
-        _lastFocalPoint = details.localFocalPoint;
-        _activePointers = details.pointerCount;
-        if (details.pointerCount == 1 &&
-            !_vm.viewOnly &&
-            _vm.inputMode == InputMode.directTouch) {
-          final remote = _localToRemote(details.localFocalPoint);
-          if (remote != null) {
-            _vm.moveCursorAbsolute(remote.dx, remote.dy);
-          }
-        }
-      },
-      onScaleUpdate: (details) {
-        final focalDelta = details.localFocalPoint - _lastFocalPoint;
-        _lastFocalPoint = details.localFocalPoint;
-
-        if (details.pointerCount >= 2 || _activePointers >= 2) {
-          _activePointers = details.pointerCount;
-          setState(() {
-            _zoom = (_gestureStartZoom * details.scale).clamp(0.5, 5.0);
-            _panOffset += focalDelta;
-          });
-          return;
-        }
-
-        // Single finger drag
-        if (_vm.viewOnly) {
-          setState(() => _panOffset += focalDelta);
-          return;
-        }
-
-        if (_vm.inputMode == InputMode.touchpad) {
-          final effScale =
-              math.max(0.25, _computeBaseScale(viewport, rw, rh) * _zoom);
-          _vm.moveCursorRelative(
-            focalDelta.dx / effScale,
-            focalDelta.dy / effScale,
-          );
-        } else {
-          final remote = _localToRemote(details.localFocalPoint);
-          if (remote != null) {
-            _vm.moveCursorAbsolute(
-              remote.dx,
-              remote.dy,
-              buttonMask: RfbConstants.buttonLeft,
-            );
-          }
-        }
-      },
-      onScaleEnd: (_) {
-        if (_vm.inputMode == InputMode.directTouch &&
-            !_vm.viewOnly &&
-            _activePointers == 1) {
-          _vm.moveCursorAbsolute(_vm.cursorX, _vm.cursorY, buttonMask: 0);
-        }
-        _activePointers = 0;
-      },
-      onTapUp: (details) {
-        if (_vm.viewOnly) {
-          setState(() => _showControls = !_showControls);
-          return;
-        }
-        if (_vm.inputMode == InputMode.directTouch) {
-          final remote = _localToRemote(details.localPosition);
-          if (remote != null) {
-            _vm.moveCursorAbsolute(remote.dx, remote.dy);
-            _vm.tapLeft();
-          }
-        } else {
-          _vm.tapLeft();
-        }
-      },
-      onDoubleTap: () {
-        if (!_vm.viewOnly) _vm.doubleTapLeft();
-      },
-      onLongPressStart: (details) {
-        if (_vm.viewOnly) return;
-        if (_vm.inputMode == InputMode.directTouch) {
-          final remote = _localToRemote(details.localPosition);
-          if (remote != null) {
-            _vm.moveCursorAbsolute(remote.dx, remote.dy);
-            _vm.tapRight();
-          }
-        } else {
-          _vm.toggleDragHold();
-        }
-      },
-      child: CustomPaint(
-        size: viewport,
-        painter: _RemoteFramebufferPainter(
-          image: _vm.frameImage,
-          displayRect: displayRect,
-          remoteWidth: rw,
-          remoteHeight: rh,
-          cursorX: _vm.cursorX,
-          cursorY: _vm.cursorY,
-          showVirtualCursor:
-              _vm.inputMode == InputMode.touchpad && !_vm.viewOnly,
-          isDragging: _vm.isDraggingLeft,
-        ),
-      ),
-    );
-  }
-
-  Widget _buildTopToolbar() {
-    final stats = _vm.stats;
-    return Container(
-      margin: const EdgeInsets.fromLTRB(10, 8, 10, 0),
-      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
-      decoration: BoxDecoration(
-        color: const Color(0xE611192B),
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: Colors.white.withValues(alpha: 0.14)),
-        boxShadow: <BoxShadow>[
-          BoxShadow(
-            color: Colors.black.withValues(alpha: 0.4),
-            blurRadius: 12,
+                ),
+              ),
+            ],
           ),
+          if (railWidth == 0)
+            _RailHandle(onTap: () => setState(() => _railHidden = false)),
         ],
       ),
-      child: Row(
+    );
+  }
+}
+
+class _Picture extends StatelessWidget {
+  const _Picture({
+    required this.viewModel,
+    required this.message,
+    required this.fitArea,
+  });
+
+  final ViewerViewModel viewModel;
+  final ValueListenable<String?> message;
+  final Size fitArea;
+
+  @override
+  Widget build(BuildContext context) {
+    final reconnecting = viewModel.phase == ViewerPhase.reconnecting;
+    return ColoredBox(
+      color: Colors.black,
+      child: Stack(
+        fit: StackFit.expand,
         children: <Widget>[
-          IconButton(
-            tooltip: 'Ngắt kết nối',
-            icon: const Icon(Icons.arrow_back_rounded, color: Colors.white),
-            onPressed: _handleExit,
+          Opacity(
+            opacity: reconnecting ? 0.45 : 1,
+            child: RemoteView(viewModel: viewModel, fitArea: fitArea),
           ),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisSize: MainAxisSize.min,
-              children: <Widget>[
-                Text(
-                  widget.connection.name,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                    color: Colors.white,
-                    fontSize: 13.5,
-                    fontWeight: FontWeight.w700,
-                  ),
-                ),
-                Text(
-                  '${stats.width}×${stats.height} • ${stats.fps.toStringAsFixed(0)} FPS • ${stats.latencyMs}ms',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                    color: Color(0xFF94A3B8),
-                    fontSize: 11,
-                  ),
-                ),
-              ],
+          Positioned(
+            top: 12,
+            left: 12,
+            right: 12,
+            child: IgnorePointer(
+              child: ValueListenableBuilder<String?>(
+                valueListenable: message,
+                builder: (context, said, _) {
+                  final text = reconnecting
+                      ? 'Mất kết nối, đang nối lại…'
+                      : said;
+                  return AnimatedSwitcher(
+                    duration: const Duration(milliseconds: 180),
+                    child: text == null
+                        ? const SizedBox.shrink()
+                        : _Pill(key: ValueKey<String>(text), text: text),
+                  );
+                },
+              ),
             ),
           ),
-          _ToolbarIcon(
-            icon: Icons.keyboard_rounded,
-            tooltip: 'Bàn phím mềm',
-            active: _keyboardVisible,
-            onTap: _vm.viewOnly ? null : _toggleSoftKeyboard,
-          ),
-          _ToolbarIcon(
-            icon: Icons.keyboard_command_key_rounded,
-            tooltip: 'Phím đặc biệt',
-            active: _showSpecialKeys,
-            onTap: () => setState(() => _showSpecialKeys = !_showSpecialKeys),
-          ),
-          _ToolbarIcon(
-            icon: Icons.content_paste_rounded,
-            tooltip: 'Clipboard 2 chiều',
-            showBadge: _vm.hasUnreadClipboard,
-            onTap: _openClipboardSheet,
-          ),
-          _ToolbarIcon(
-            icon: Icons.photo_camera_outlined,
-            tooltip: 'Chụp ảnh màn hình',
-            onTap: _handleCaptureScreenshot,
-          ),
-          _ToolbarIcon(
-            icon: Icons.tune_rounded,
-            tooltip: 'Cài đặt phiên',
-            onTap: _openSettingsSheet,
-          ),
-          _ToolbarIcon(
-            icon: Icons.keyboard_arrow_up_rounded,
-            tooltip: 'Thu gọn thanh công cụ',
-            onTap: () => setState(() => _showControls = false),
-          ),
         ],
       ),
     );
   }
+}
 
-  Widget _buildCollapsedPill() {
-    return Align(
-      alignment: Alignment.topCenter,
-      child: GestureDetector(
-        onTap: () => setState(() => _showControls = true),
+class _Pill extends StatelessWidget {
+  const _Pill({super.key, required this.text});
+
+  final String text;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Semantics(
+      liveRegion: true,
+      child: Align(
+        alignment: Alignment.topCenter,
         child: Container(
-          margin: const EdgeInsets.only(top: 6),
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+          constraints: const BoxConstraints(maxWidth: 460),
+          padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 10),
           decoration: BoxDecoration(
-            color: const Color(0xCC11192B),
+            color: theme.colorScheme.inverseSurface,
             borderRadius: BorderRadius.circular(20),
-            border: Border.all(color: Colors.white.withValues(alpha: 0.16)),
           ),
-          child: const Row(
-            mainAxisSize: MainAxisSize.min,
-            children: <Widget>[
-              Icon(Icons.keyboard_arrow_down_rounded,
-                  color: Colors.white, size: 18),
-              SizedBox(width: 4),
-              Text(
-                'Thanh công cụ',
-                style: TextStyle(
-                  color: Colors.white,
-                  fontSize: 12,
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-
-  Widget _buildQuickMouseDock() {
-    return Container(
-      padding: const EdgeInsets.all(6),
-      decoration: BoxDecoration(
-        color: const Color(0xD911192B),
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: Colors.white.withValues(alpha: 0.14)),
-      ),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: <Widget>[
-          _MiniMouseBtn(
-            label: 'L',
-            tooltip: 'Chuột trái',
-            onTap: _vm.tapLeft,
-          ),
-          const SizedBox(height: 5),
-          _MiniMouseBtn(
-            label: 'R',
-            tooltip: 'Chuột phải',
-            onTap: _vm.tapRight,
-          ),
-          const SizedBox(height: 5),
-          _MiniMouseBtn(
-            icon: Icons.pan_tool_alt_outlined,
-            tooltip: 'Giữ kéo thả (Drag)',
-            active: _vm.isDraggingLeft,
-            onTap: _vm.toggleDragHold,
-          ),
-          const SizedBox(height: 5),
-          _MiniMouseBtn(
-            icon: Icons.arrow_drop_up_rounded,
-            tooltip: 'Cuộn lên',
-            onTap: () => _vm.scrollVertical(-2),
-          ),
-          const SizedBox(height: 5),
-          _MiniMouseBtn(
-            icon: Icons.arrow_drop_down_rounded,
-            tooltip: 'Cuộn xuống',
-            onTap: () => _vm.scrollVertical(2),
-          ),
-          const SizedBox(height: 5),
-          _MiniMouseBtn(
-            icon: Icons.close_rounded,
-            tooltip: 'Ẩn nút chuột nhanh',
-            onTap: () => setState(() => _showQuickMouse = false),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildConnectingOverlay() {
-    return Positioned.fill(
-      child: Container(
-        color: AppTheme.viewerCanvasBg.withValues(alpha: 0.94),
-        alignment: Alignment.center,
-        padding: const EdgeInsets.all(28),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: <Widget>[
-            const RvncLogo(size: 64, wide: true),
-            const SizedBox(height: 20),
-            const SizedBox(
-              width: 34,
-              height: 34,
-              child: CircularProgressIndicator(
-                strokeWidth: 3,
-                color: AppTheme.primaryBlue,
-              ),
-            ),
-            const SizedBox(height: 18),
-            Text(
-              widget.connection.name,
-              textAlign: TextAlign.center,
-              style: const TextStyle(
-                color: Colors.white,
-                fontSize: 18,
-                fontWeight: FontWeight.w700,
-              ),
-            ),
-            const SizedBox(height: 8),
-            Text(
-              _vm.statusText,
-              textAlign: TextAlign.center,
-              style: const TextStyle(color: Color(0xFF94A3B8), fontSize: 14),
-            ),
-            const SizedBox(height: 24),
-            OutlinedButton.icon(
-              style: OutlinedButton.styleFrom(
-                foregroundColor: Colors.white70,
-                side: const BorderSide(color: Color(0xFF334155)),
-              ),
-              onPressed: _handleExit,
-              icon: const Icon(Icons.close),
-              label: const Text('Hủy kết nối'),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _buildErrorOverlay() {
-    return Positioned.fill(
-      child: Container(
-        color: AppTheme.viewerCanvasBg.withValues(alpha: 0.95),
-        alignment: Alignment.center,
-        padding: const EdgeInsets.all(28),
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 380),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: <Widget>[
-              Container(
-                padding: const EdgeInsets.all(16),
-                decoration: BoxDecoration(
-                  color: Colors.red.withValues(alpha: 0.16),
-                  shape: BoxShape.circle,
-                ),
-                child: const Icon(
-                  Icons.wifi_off_rounded,
-                  color: Color(0xFFF87171),
-                  size: 40,
-                ),
-              ),
-              const SizedBox(height: 18),
-              const Text(
-                'Không thể kết nối tới máy đích',
-                textAlign: TextAlign.center,
-                style: TextStyle(
-                  color: Colors.white,
-                  fontSize: 18,
-                  fontWeight: FontWeight.w700,
-                ),
-              ),
-              const SizedBox(height: 10),
-              Text(
-                _vm.errorMessage ?? 'Phiên điều khiển đã kết thúc.',
-                textAlign: TextAlign.center,
-                style: const TextStyle(color: Color(0xFFCBD5E1), fontSize: 14),
-              ),
-              const SizedBox(height: 24),
-              Row(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: <Widget>[
-                  OutlinedButton.icon(
-                    style: OutlinedButton.styleFrom(
-                      foregroundColor: Colors.white,
-                      side: const BorderSide(color: Color(0xFF475569)),
-                    ),
-                    onPressed: _handleExit,
-                    icon: const Icon(Icons.arrow_back_rounded),
-                    label: const Text('Quay lại'),
-                  ),
-                  const SizedBox(width: 12),
-                  FilledButton.icon(
-                    onPressed: _vm.connect,
-                    icon: const Icon(Icons.refresh_rounded),
-                    label: const Text('Thử lại'),
-                  ),
-                ],
-              ),
-            ],
+          child: Text(
+            text,
+            textAlign: TextAlign.center,
+            style: theme.textTheme.labelMedium
+                ?.copyWith(color: theme.colorScheme.onInverseSurface),
           ),
         ),
       ),
@@ -864,183 +552,269 @@ class _ViewerScreenState extends State<ViewerScreen> {
   }
 }
 
-class _ToolbarIcon extends StatelessWidget {
-  const _ToolbarIcon({
-    required this.icon,
-    required this.tooltip,
+/// Name of the computer and how good the connection is.
+class _TopBar extends StatelessWidget {
+  const _TopBar({required this.viewModel, required this.onBack});
+
+  static const double height = 56;
+
+  final ViewerViewModel viewModel;
+  final VoidCallback onBack;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return SizedBox(
+      height: height,
+      child: Row(
+        children: <Widget>[
+          const SizedBox(width: 4),
+          IconButton(
+            tooltip: 'Ngắt kết nối',
+            icon: const Icon(Icons.arrow_back_rounded),
+            onPressed: onBack,
+          ),
+          const SizedBox(width: 4),
+          Expanded(
+            child: Text(
+              viewModel.connection.name,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: theme.textTheme.titleMedium,
+            ),
+          ),
+          const SizedBox(width: 12),
+          _Latency(viewModel: viewModel),
+          const SizedBox(width: 18),
+        ],
+      ),
+    );
+  }
+}
+
+class _Latency extends StatelessWidget {
+  const _Latency({required this.viewModel});
+
+  final ViewerViewModel viewModel;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final status = StatusColors.of(context);
+    return ValueListenableBuilder<VncSessionStats>(
+      valueListenable: viewModel.stats,
+      builder: (context, s, _) {
+        final color = s.latencyMs < 80
+            ? status.good
+            : s.latencyMs < 250
+                ? status.slow
+                : theme.colorScheme.error;
+        return Semantics(
+          label: 'Độ trễ ${s.latencyMs} mili giây',
+          excludeSemantics: true,
+          child: Row(
+            children: <Widget>[
+              Container(
+                width: 8,
+                height: 8,
+                decoration: BoxDecoration(color: color, shape: BoxShape.circle),
+              ),
+              const SizedBox(width: 7),
+              Text(
+                s.latencyText,
+                style: theme.textTheme.labelMedium?.copyWith(
+                  color: theme.colorScheme.onSurfaceVariant,
+                  fontFeatures: const <FontFeature>[
+                    FontFeature.tabularFigures(),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+}
+
+class _Tool {
+  const _Tool(
+    this.icon,
+    this.label,
+    this.onPressed, {
     this.active = false,
-    this.showBadge = false,
-    this.onTap,
+    this.dot = false,
   });
 
   final IconData icon;
-  final String tooltip;
+  final String label;
+  final VoidCallback? onPressed;
   final bool active;
-  final bool showBadge;
-  final VoidCallback? onTap;
+
+  /// Marks something new to look at.
+  final bool dot;
+}
+
+class _ToolButton extends StatelessWidget {
+  const _ToolButton({required this.tool, required this.showLabel});
+
+  final _Tool tool;
+  final bool showLabel;
 
   @override
   Widget build(BuildContext context) {
-    return Stack(
-      clipBehavior: Clip.none,
-      children: <Widget>[
-        IconButton(
-          tooltip: tooltip,
-          visualDensity: VisualDensity.compact,
-          onPressed: onTap,
-          icon: Icon(
-            icon,
-            size: 21,
-            color: onTap == null
-                ? Colors.white24
-                : (active ? AppTheme.primaryBlue : Colors.white),
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final color = tool.onPressed == null
+        ? colors.outline
+        : tool.active
+            ? colors.onPrimaryContainer
+            : colors.onSurface;
+    final button = Semantics(
+      button: true,
+      enabled: tool.onPressed != null,
+      toggled: tool.active,
+      label: tool.label,
+      excludeSemantics: true,
+      child: InkWell(
+        canRequestFocus: false,
+        borderRadius: BorderRadius.circular(AppTheme.controlRadius),
+        onTap: tool.onPressed,
+        child: Ink(
+          decoration: BoxDecoration(
+            color: tool.active ? colors.primaryContainer : null,
+            borderRadius: BorderRadius.circular(AppTheme.controlRadius),
+          ),
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: <Widget>[
+              Badge(
+                isLabelVisible: tool.dot,
+                smallSize: 9,
+                backgroundColor: colors.tertiary,
+                child: Icon(tool.icon, size: 24, color: color),
+              ),
+              if (showLabel) ...<Widget>[
+                const SizedBox(height: 3),
+                Text(
+                  tool.label,
+                  maxLines: 1,
+                  textScaler: MediaQuery.textScalerOf(context)
+                      .clamp(maxScaleFactor: 1.2),
+                  style: theme.textTheme.labelSmall?.copyWith(color: color),
+                ),
+              ],
+            ],
           ),
         ),
-        if (showBadge)
-          Positioned(
-            right: 7,
-            top: 7,
-            child: Container(
-              width: 8,
-              height: 8,
-              decoration: const BoxDecoration(
-                color: AppTheme.demoEmerald,
-                shape: BoxShape.circle,
-              ),
-            ),
-          ),
-      ],
+      ),
+    );
+    return showLabel ? button : Tooltip(message: tool.label, child: button);
+  }
+}
+
+class _BottomBar extends StatelessWidget {
+  const _BottomBar({required this.tools});
+
+  static const double height = 68;
+
+  final List<_Tool> tools;
+
+  @override
+  Widget build(BuildContext context) {
+    return SizedBox(
+      height: height,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+        child: Row(
+          children: <Widget>[
+            for (final tool in tools)
+              Expanded(child: _ToolButton(tool: tool, showLabel: true)),
+          ],
+        ),
+      ),
     );
   }
 }
 
-class _MiniMouseBtn extends StatelessWidget {
-  const _MiniMouseBtn({
-    this.label,
-    this.icon,
-    required this.tooltip,
-    this.active = false,
-    required this.onTap,
+/// Controls beside the picture when the device is held sideways, where wide
+/// phones have room to spare.
+class _Rail extends StatelessWidget {
+  const _Rail({
+    required this.tools,
+    required this.onBack,
+    required this.onHide,
   });
 
-  final String? label;
-  final IconData? icon;
-  final String tooltip;
-  final bool active;
+  static const double width = 60;
+
+  final List<_Tool> tools;
+  final VoidCallback onBack;
+  final VoidCallback onHide;
+
+  @override
+  Widget build(BuildContext context) {
+    return SizedBox(
+      width: width,
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final labels = constraints.maxHeight >= 520;
+          final all = <_Tool>[
+            _Tool(Icons.arrow_back_rounded, 'Thoát', onBack),
+            ...tools,
+            _Tool(Icons.chevron_left_rounded, 'Ẩn', onHide),
+          ];
+          return SingleChildScrollView(
+            child: ConstrainedBox(
+              constraints: BoxConstraints(minHeight: constraints.maxHeight),
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                children: <Widget>[
+                  for (final tool in all)
+                    SizedBox(
+                      width: width - 6,
+                      height: labels ? 60 : 50,
+                      child: _ToolButton(tool: tool, showLabel: labels),
+                    ),
+                ],
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+}
+
+/// Brings the hidden rail back.
+class _RailHandle extends StatelessWidget {
+  const _RailHandle({required this.onTap});
+
   final VoidCallback onTap;
 
   @override
   Widget build(BuildContext context) {
-    return Tooltip(
-      message: tooltip,
+    final colors = Theme.of(context).colorScheme;
+    return Align(
+      alignment: Alignment.centerLeft,
       child: Material(
-        color: active ? AppTheme.primaryBlue : const Color(0xFF1E293B),
-        borderRadius: BorderRadius.circular(10),
+        color: colors.surfaceContainerHigh.withValues(alpha: 0.78),
+        borderRadius:
+            const BorderRadius.horizontal(right: Radius.circular(16)),
+        clipBehavior: Clip.antiAlias,
         child: InkWell(
-          borderRadius: BorderRadius.circular(10),
+          canRequestFocus: false,
           onTap: onTap,
-          child: SizedBox(
-            width: 38,
-            height: 36,
-            child: Center(
-              child: icon != null
-                  ? Icon(icon, size: 19, color: Colors.white)
-                  : Text(
-                      label ?? '',
-                      style: const TextStyle(
-                        color: Colors.white,
-                        fontWeight: FontWeight.w800,
-                        fontSize: 13,
-                      ),
-                    ),
+          child: const SizedBox(
+            width: 32,
+            height: 76,
+            child: Tooltip(
+              message: 'Hiện thanh công cụ',
+              child: Icon(Icons.chevron_right_rounded),
             ),
           ),
         ),
       ),
     );
-  }
-}
-
-class _RemoteFramebufferPainter extends CustomPainter {
-  _RemoteFramebufferPainter({
-    required this.image,
-    required this.displayRect,
-    required this.remoteWidth,
-    required this.remoteHeight,
-    required this.cursorX,
-    required this.cursorY,
-    required this.showVirtualCursor,
-    required this.isDragging,
-  });
-
-  final ui.Image? image;
-  final Rect displayRect;
-  final int remoteWidth;
-  final int remoteHeight;
-  final double cursorX;
-  final double cursorY;
-  final bool showVirtualCursor;
-  final bool isDragging;
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final img = image;
-    if (img == null || remoteWidth <= 0 || remoteHeight <= 0) return;
-
-    final src = Rect.fromLTWH(
-      0,
-      0,
-      img.width.toDouble(),
-      img.height.toDouble(),
-    );
-    final paint = Paint()..filterQuality = FilterQuality.medium;
-    canvas.drawImageRect(img, src, displayRect, paint);
-
-    // Subtle remote border
-    final borderPaint = Paint()
-      ..color = Colors.white.withValues(alpha: 0.1)
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 1;
-    canvas.drawRect(displayRect, borderPaint);
-
-    // Virtual touchpad pointer reticle overlay
-    if (showVirtualCursor) {
-      final cx = displayRect.left + (cursorX / remoteWidth) * displayRect.width;
-      final cy =
-          displayRect.top + (cursorY / remoteHeight) * displayRect.height;
-      final center = Offset(cx, cy);
-
-      final ringColor = isDragging ? AppTheme.warningAmber : AppTheme.primaryBlue;
-      canvas.drawCircle(
-        center,
-        isDragging ? 13 : 10,
-        Paint()
-          ..color = ringColor.withValues(alpha: 0.28)
-          ..style = PaintingStyle.fill,
-      );
-      canvas.drawCircle(
-        center,
-        isDragging ? 13 : 10,
-        Paint()
-          ..color = ringColor
-          ..style = PaintingStyle.stroke
-          ..strokeWidth = 2,
-      );
-      canvas.drawCircle(
-        center,
-        2.5,
-        Paint()..color = Colors.white,
-      );
-    }
-  }
-
-  @override
-  bool shouldRepaint(covariant _RemoteFramebufferPainter oldDelegate) {
-    return oldDelegate.image != image ||
-        oldDelegate.displayRect != displayRect ||
-        oldDelegate.cursorX != cursorX ||
-        oldDelegate.cursorY != cursorY ||
-        oldDelegate.showVirtualCursor != showVirtualCursor ||
-        oldDelegate.isDragging != isDragging;
   }
 }

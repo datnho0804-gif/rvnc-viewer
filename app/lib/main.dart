@@ -1,3 +1,7 @@
+import 'dart:async';
+
+import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'data/repositories/connection_repository.dart';
@@ -8,6 +12,14 @@ import 'ui/features/address_book/views/address_book_screen.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
+  LicenseRegistry.addLicense(() async* {
+    yield LicenseEntryWithLineBreaks(
+      <String>['Be Vietnam Pro'],
+      await rootBundle.loadString('assets/fonts/OFL.txt'),
+    );
+  });
+  // Draw behind the status and navigation bars on every Android version.
+  unawaited(SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge));
   runApp(const RvncViewerApp());
 }
 
@@ -30,7 +42,7 @@ class _RvncViewerAppState extends State<RvncViewerApp> {
     _repository =
         widget.repository ?? ConnectionRepository(storageService: StorageService());
     _addressBookViewModel = AddressBookViewModel(repository: _repository);
-    _addressBookViewModel.load();
+    unawaited(_addressBookViewModel.load());
   }
 
   @override
@@ -53,8 +65,8 @@ class _RvncViewerAppState extends State<RvncViewerApp> {
         return MaterialApp(
           title: 'HP Viewer',
           debugShowCheckedModeBanner: false,
-          theme: AppTheme.light(),
-          darkTheme: AppTheme.dark(),
+          theme: AppTheme.light,
+          darkTheme: AppTheme.dark,
           themeMode:
               _resolveThemeMode(_addressBookViewModel.settings.themeModeIndex),
           home: AddressBookScreen(

@@ -3,7 +3,9 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import '../../../domain/models/connection_models.dart';
+import 'adaptive_quality.dart';
 import 'des_auth.dart';
+import 'dirty_region.dart';
 import 'rfb_decoder.dart';
 import 'rfb_protocol.dart';
 import 'rfb_transport.dart';
@@ -16,6 +18,7 @@ class RfbClient {
     this.onServerClipboard,
     this.onBell,
     this.onCursorUpdated,
+    this.onPointerMoved,
     this.onStatsUpdated,
     this.onDisconnected,
   });
@@ -26,6 +29,7 @@ class RfbClient {
   final void Function(String text)? onServerClipboard;
   final void Function()? onBell;
   final void Function(RfbCursor cursor)? onCursorUpdated;
+  final void Function(RfbPointerPosition position)? onPointerMoved;
   final void Function(VncSessionStats stats)? onStatsUpdated;
   final void Function(String? reason)? onDisconnected;
 
@@ -36,16 +40,29 @@ class RfbClient {
   bool _connected = false;
   bool _disconnecting = false;
   bool _awaitingUpdate = false;
-  QualityPreset? _pendingQuality;
+  bool _paused = false;
+  bool _formatChangePending = false;
   String _protocolVersion = '3.8';
   String _desktopName = '';
   QualityPreset _quality = QualityPreset.auto;
+  final AdaptiveQuality _adaptive = AdaptiveQuality();
+
+  /// Screen layout from the server's ExtendedDesktopSize message, needed to
+  /// ask for another resolution. Null until the server says it supports that.
+  Uint8List? _screenLayout;
+
+  // A probe is a full request for the top-left pixel. The server answers it at
+  // once even when nothing on screen changes, so it measures the real response
+  // time and lets a queued format change go through on a static screen.
+  static const Duration _probeInterval = Duration(seconds: 3);
+  bool _probeOutstanding = false;
+  final Stopwatch _probeClock = Stopwatch();
+  int _secondsSinceProbe = 0;
 
   // Telemetry
   int _framesInWindow = 0;
   int _lastBytesRead = 0;
   DateTime _lastStatsTick = DateTime.now();
-  DateTime? _lastRequestSentAt;
   int _lastLatencyMs = 0;
   double _currentFps = 0;
   Timer? _statsTimer;
@@ -56,6 +73,12 @@ class RfbClient {
   String get desktopName => _desktopName;
   Uint8List? get framebuffer => _decoder?.framebuffer;
   QualityPreset get quality => _quality;
+
+  /// Whether the server accepts [requestDesktopSize].
+  bool get canResizeDesktop => _screenLayout != null;
+
+  /// Changed areas not yet collected by the caller.
+  DirtyRegion? get dirty => _decoder?.dirty;
 
   /// Connects and completes the full RFB handshake, authentication, and init.
   Future<VncSessionStats> connect({
@@ -74,7 +97,9 @@ class RfbClient {
       // 1. ProtocolVersion handshake (12 bytes: "RFB XXX.YYY\n")
       final versionStr = await _reader!.readLatin1String(12);
       if (!versionStr.startsWith('RFB ')) {
-        throw RfbException('Phản hồi không phải máy chủ VNC hợp lệ ($versionStr).');
+        throw const RfbException(
+          'Cổng này không phải VNC Server. Kiểm tra lại số cổng.',
+        );
       }
       final major = int.tryParse(versionStr.substring(4, 7)) ?? 3;
       final minor = int.tryParse(versionStr.substring(8, 11)) ?? 8;
@@ -119,6 +144,8 @@ class RfbClient {
       _lastBytesRead = _reader!.totalBytesRead;
       _lastStatsTick = DateTime.now();
       _startStatsTimer();
+      _paused = false;
+      _adaptive.reset();
 
       // Start background receive loop
       unawaited(_readLoop());
@@ -130,7 +157,7 @@ class RfbClient {
     } catch (e) {
       await disconnect(notify: false);
       if (e is RfbException) rethrow;
-      throw RfbException('Lỗi kết nối VNC: $e');
+      throw RfbException('Không bắt tay được với VNC Server: $e');
     }
   }
 
@@ -149,7 +176,7 @@ class RfbClient {
       if (chosenType == RfbConstants.secInvalid) {
         final reasonLen = await reader.readUint32();
         final reason = await reader.readUtf8OrLatin1String(reasonLen);
-        throw RfbException('Máy chủ từ chối kết nối: $reason');
+        throw _refusal(reason);
       }
     } else {
       // RFB 3.7 / 3.8: server sends list of supported security types
@@ -157,7 +184,7 @@ class RfbClient {
       if (count == 0) {
         final reasonLen = await reader.readUint32();
         final reason = await reader.readUtf8OrLatin1String(reasonLen);
-        throw RfbException('Máy chủ từ chối kết nối: $reason');
+        throw _refusal(reason);
       }
       final types = await reader.readBytes(count);
       if (types.contains(RfbConstants.secNone)) {
@@ -166,8 +193,11 @@ class RfbClient {
         chosenType = RfbConstants.secVncAuth;
       } else {
         throw RfbException(
-          'Máy chủ yêu cầu phương thức bảo mật chưa hỗ trợ (mã: ${types.join(', ')}). '
-          'Hãy bật chuẩn "VNC Password" trên VNC Server.',
+          'VNC Server đang dùng kiểu bảo mật mà ứng dụng chưa hỗ trợ '
+          '(mã ${types.join(', ')}). Trên máy đích, mở phần Security của VNC '
+          'Server, chọn xác thực "VNC password" và đặt Encryption là '
+          '"Prefer off".',
+          kind: RfbErrorKind.unsupportedSecurity,
         );
       }
       transport.send(<int>[chosenType]);
@@ -180,7 +210,10 @@ class RfbClient {
       if (effectivePassword.isEmpty && onPasswordRequired != null) {
         final entered = await onPasswordRequired();
         if (entered == null) {
-          throw const RfbException('Đã hủy xác thực mật khẩu VNC.');
+          throw const RfbException(
+            'Bạn đã hủy nhập mật khẩu.',
+            kind: RfbErrorKind.cancelled,
+          );
         }
         effectivePassword = entered;
       }
@@ -189,7 +222,11 @@ class RfbClient {
       transport.send(response);
       await transport.flush();
     } else if (chosenType != RfbConstants.secNone) {
-      throw RfbException('Phương thức xác thực không hỗ trợ: $chosenType');
+      throw RfbException(
+        'VNC Server đang dùng kiểu bảo mật mà ứng dụng chưa hỗ trợ '
+        '(mã $chosenType).',
+        kind: RfbErrorKind.unsupportedSecurity,
+      );
     }
 
     // SecurityResult is sent in 3.8 always, and in 3.3/3.7 for VNC Auth
@@ -198,7 +235,7 @@ class RfbClient {
     if (expectsSecurityResult) {
       final status = await reader.readUint32();
       if (status != 0) {
-        var reason = 'Sai mật khẩu VNC hoặc bị từ chối truy cập.';
+        var reason = '';
         if (minor >= 8) {
           try {
             final len = await reader.readUint32();
@@ -207,14 +244,32 @@ class RfbClient {
             }
           } catch (_) {}
         }
-        throw RfbException('Xác thực thất bại: $reason');
+        if (_looksLockedOut(reason)) throw _refusal(reason);
+        throw const RfbException(
+          'Mật khẩu VNC chưa đúng.',
+          kind: RfbErrorKind.wrongPassword,
+        );
       }
     }
   }
 
+  static bool _looksLockedOut(String reason) =>
+      reason.toLowerCase().contains('too many');
+
+  static RfbException _refusal(String reason) {
+    if (_looksLockedOut(reason)) {
+      return const RfbException(
+        'Máy đích tạm khóa vì có quá nhiều lần kết nối không thành công. '
+        'Chờ khoảng 10 giây rồi thử lại.',
+        kind: RfbErrorKind.lockedOut,
+      );
+    }
+    return RfbException('Máy đích từ chối kết nối: $reason');
+  }
+
   RfbPixelFormat _pixelFormatForPreset(QualityPreset preset) => switch (preset) {
         QualityPreset.high => RfbPixelFormat.rgba32,
-        QualityPreset.auto => RfbPixelFormat.rgb565,
+        QualityPreset.auto => _pixelFormatForPreset(_adaptive.level),
         QualityPreset.medium => RfbPixelFormat.rgb565,
         QualityPreset.low => RfbPixelFormat.rgb332,
       };
@@ -228,6 +283,7 @@ class RfbClient {
     if (transport == null || decoder == null) return;
 
     _quality = preset;
+    _formatChangePending = false;
     final pf = _pixelFormatForPreset(preset);
     decoder.updatePixelFormat(pf);
 
@@ -246,7 +302,10 @@ class RfbClient {
       RfbConstants.encRre,
       RfbConstants.encRaw,
       RfbConstants.encDesktopSize,
+      RfbConstants.encExtendedDesktopSize,
       RfbConstants.encCursor,
+      RfbConstants.encPointerPos,
+      RfbConstants.encVmwareCursorPosition,
     ];
     final encBuf = ByteData(4 + encodings.length * 4);
     encBuf.setUint8(0, RfbConstants.msgSetEncodings);
@@ -262,38 +321,100 @@ class RfbClient {
     }
   }
 
-  /// Dynamically changes image quality / pixel format during an active session.
-  /// Queues the renegotiation if a FramebufferUpdate is currently in flight.
+  /// Changes image quality during an active session.
+  ///
+  /// The pixel format may only change between updates, otherwise the bytes in
+  /// flight would be read with the wrong size. The change is applied as soon as
+  /// the outstanding request has been answered, and a probe makes sure that
+  /// happens promptly on a static screen.
   Future<void> setQualityPreset(QualityPreset preset) async {
-    if (!_connected) {
-      _quality = preset;
-      return;
-    }
+    _quality = preset;
+    if (!_connected) return;
     if (_awaitingUpdate) {
-      _pendingQuality = preset;
-      _quality = preset;
-      onStatsUpdated?.call(_buildStats());
-      return;
+      _formatChangePending = true;
+      _sendProbe();
+    } else {
+      await _applyQualityFormat(preset, requestRefresh: !_paused);
     }
-    await _applyQualityFormat(preset, requestRefresh: true);
     onStatsUpdated?.call(_buildStats());
   }
 
-  void requestFramebufferUpdate({bool incremental = true}) {
-    final transport = _transport;
-    final decoder = _decoder;
-    if (!_connected || transport == null || decoder == null) return;
+  /// Stops asking for new frames, for example while the app is in background.
+  void setPaused(bool paused) {
+    if (_paused == paused) return;
+    _paused = paused;
+    if (!paused && !_awaitingUpdate) requestFramebufferUpdate();
+  }
 
+  void _sendUpdateRequest(int w, int h, {required bool incremental}) {
     final bd = ByteData(10);
     bd.setUint8(0, RfbConstants.msgFramebufferUpdateRequest);
     bd.setUint8(1, incremental ? 1 : 0);
-    bd.setUint16(2, 0, Endian.big);
-    bd.setUint16(4, 0, Endian.big);
-    bd.setUint16(6, decoder.width, Endian.big);
-    bd.setUint16(8, decoder.height, Endian.big);
+    bd.setUint16(6, w, Endian.big);
+    bd.setUint16(8, h, Endian.big);
+    _transport?.send(bd.buffer.asUint8List());
+  }
+
+  void requestFramebufferUpdate({bool incremental = true}) {
+    final decoder = _decoder;
+    if (!_connected || _transport == null || decoder == null) return;
     _awaitingUpdate = true;
-    _lastRequestSentAt = DateTime.now();
-    transport.send(bd.buffer.asUint8List());
+    _sendUpdateRequest(decoder.width, decoder.height, incremental: incremental);
+  }
+
+  void _sendProbe() {
+    if (!_connected || _probeOutstanding) return;
+    _probeOutstanding = true;
+    _secondsSinceProbe = 0;
+    _probeClock
+      ..reset()
+      ..start();
+    _sendUpdateRequest(1, 1, incremental: false);
+  }
+
+  void _finishProbe() {
+    _probeOutstanding = false;
+    _probeClock.stop();
+    _lastLatencyMs = _probeClock.elapsedMilliseconds;
+  }
+
+  /// Asks the server to change its own resolution. The result arrives through
+  /// [onDesktopResized]. Does nothing when [canResizeDesktop] is false.
+  void requestDesktopSize(int width, int height) {
+    final layout = _screenLayout;
+    final transport = _transport;
+    if (!_connected || transport == null || layout == null) return;
+
+    // Keep the first screen's id and flags, stretched over the new desktop.
+    final msg = Uint8List(24);
+    final bd = ByteData.sublistView(msg);
+    bd.setUint8(0, RfbConstants.msgSetDesktopSize);
+    bd.setUint16(2, width, Endian.big);
+    bd.setUint16(4, height, Endian.big);
+    bd.setUint8(6, 1);
+    msg.setRange(8, 12, layout);
+    bd.setUint16(16, width, Endian.big);
+    bd.setUint16(18, height, Endian.big);
+    msg.setRange(20, 24, layout, 12);
+    transport.send(msg);
+  }
+
+  Future<void> _readExtendedDesktopSize(
+    RfbByteReader reader,
+    RfbDecoder decoder, {
+    required int reason,
+    required int status,
+    required int width,
+    required int height,
+  }) async {
+    final count = await reader.readUint8();
+    await reader.readBytes(3);
+    final screens = await reader.readBytes(count * 16);
+    _screenLayout =
+        count > 0 ? Uint8List.sublistView(screens, 0, 16) : Uint8List(16);
+    // Reason 1 with a status other than 0 means our own request was refused.
+    if (reason == 1 && status != 0) return;
+    decoder.resize(width, height);
   }
 
   void sendPointerEvent(int x, int y, int buttonMask) {
@@ -366,11 +487,14 @@ class RfbClient {
         final msgType = await reader.readUint8();
         switch (msgType) {
           case RfbConstants.msgFramebufferUpdate:
+            final startBytes = reader.totalBytesRead;
+            final startWait = reader.waitedMicros;
             await reader.readUint8(); // padding
             final numRects = await reader.readUint16();
             final prevW = decoder.width;
             final prevH = decoder.height;
-            var pixelChanged = false;
+            var changedArea = 0;
+            var probeAnswered = false;
 
             for (var i = 0; i < numRects; i++) {
               final rx = await reader.readUint16();
@@ -378,6 +502,23 @@ class RfbClient {
               final rw = await reader.readUint16();
               final rh = await reader.readUint16();
               final encoding = await reader.readInt32();
+
+              if (encoding == RfbConstants.encExtendedDesktopSize) {
+                await _readExtendedDesktopSize(
+                  reader,
+                  decoder,
+                  reason: rx,
+                  status: ry,
+                  width: rw,
+                  height: rh,
+                );
+                continue;
+              }
+              if (encoding == RfbConstants.encPointerPos ||
+                  encoding == RfbConstants.encVmwareCursorPosition) {
+                onPointerMoved?.call(RfbPointerPosition(rx, ry));
+                continue;
+              }
 
               final cursor = await decoder.decodeRectangle(
                 reader,
@@ -389,22 +530,21 @@ class RfbClient {
               );
               if (cursor != null) {
                 onCursorUpdated?.call(cursor);
-              } else if (encoding == RfbConstants.encDesktopSize) {
-                if (decoder.width != prevW || decoder.height != prevH) {
-                  onDesktopResized?.call(decoder.width, decoder.height);
-                }
-              } else {
-                pixelChanged = true;
+              } else if (encoding != RfbConstants.encDesktopSize) {
+                changedArea += rw * rh;
+                if (rx == 0 && ry == 0) probeAnswered = true;
               }
             }
 
             _awaitingUpdate = false;
-            if (_lastRequestSentAt != null) {
-              _lastLatencyMs =
-                  DateTime.now().difference(_lastRequestSentAt!).inMilliseconds;
+            if (_probeOutstanding && probeAnswered) _finishProbe();
+            final resized = decoder.width != prevW || decoder.height != prevH;
+            if (resized) {
+              onDesktopResized?.call(decoder.width, decoder.height);
             }
-            if (pixelChanged) {
-              _framesInWindow++;
+            if (changedArea > 0) {
+              // A lone probe answer is not a new frame.
+              if (changedArea > 1) _framesInWindow++;
               onFramebufferUpdated?.call(
                 decoder.framebuffer,
                 decoder.width,
@@ -412,15 +552,22 @@ class RfbClient {
               );
             }
 
-            // Apply any queued quality change before requesting the next frame
+            if (_quality == QualityPreset.auto &&
+                _adaptive.addSample(
+                      bytes: reader.totalBytesRead - startBytes,
+                      waitedMicros: reader.waitedMicros - startWait,
+                    ) !=
+                    null) {
+              _formatChangePending = true;
+            }
+
             if (_connected && !_disconnecting) {
-              final queued = _pendingQuality;
-              if (queued != null) {
-                _pendingQuality = null;
-                await _applyQualityFormat(queued, requestRefresh: true);
+              // Hold the change back while a probe answer is still on its way.
+              if (_formatChangePending && !_probeOutstanding) {
+                await _applyQualityFormat(_quality, requestRefresh: true);
                 onStatsUpdated?.call(_buildStats());
-              } else {
-                requestFramebufferUpdate(incremental: true);
+              } else if (!_paused) {
+                requestFramebufferUpdate(incremental: !resized);
               }
             }
 
@@ -447,7 +594,9 @@ class RfbClient {
             onServerClipboard?.call(text);
 
           default:
-            throw RfbException('Thông điệp RFB không xác định từ máy chủ: $msgType');
+            throw RfbException(
+              'VNC Server gửi dữ liệu không đúng chuẩn (mã $msgType).',
+            );
         }
       }
     } catch (e) {
@@ -474,6 +623,10 @@ class RfbClient {
         _lastStatsTick = now;
         onStatsUpdated?.call(_buildStats(bytesPerSecond: bps));
       }
+      _secondsSinceProbe++;
+      if (!_paused && _secondsSinceProbe >= _probeInterval.inSeconds) {
+        _sendProbe();
+      }
     });
   }
 
@@ -488,6 +641,7 @@ class RfbClient {
       desktopName: _desktopName,
       protocolVersion: _protocolVersion,
       bitsPerPixel: _decoder?.pixelFormat.bitsPerPixel ?? 32,
+      canResizeDesktop: canResizeDesktop,
     );
   }
 
