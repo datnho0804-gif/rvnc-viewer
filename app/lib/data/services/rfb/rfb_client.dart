@@ -61,6 +61,7 @@ class RfbClient {
   Future<VncSessionStats> connect({
     required RfbTransport transport,
     String password = '',
+    Future<String?> Function()? onPasswordRequired,
     QualityPreset quality = QualityPreset.auto,
     bool shared = true,
   }) async {
@@ -87,7 +88,11 @@ class RfbClient {
       await _transport!.flush();
 
       // 2. Security handshake
-      await _performSecurityHandshake(negotiatedMinor, password);
+      await _performSecurityHandshake(
+        negotiatedMinor,
+        password,
+        onPasswordRequired: onPasswordRequired,
+      );
 
       // 3. ClientInit (1 byte: sharedFlag)
       _transport!.send(<int>[shared ? 1 : 0]);
@@ -129,7 +134,11 @@ class RfbClient {
     }
   }
 
-  Future<void> _performSecurityHandshake(int minor, String password) async {
+  Future<void> _performSecurityHandshake(
+    int minor,
+    String password, {
+    Future<String?> Function()? onPasswordRequired,
+  }) async {
     final reader = _reader!;
     final transport = _transport!;
     int chosenType;
@@ -167,7 +176,16 @@ class RfbClient {
 
     if (chosenType == RfbConstants.secVncAuth) {
       final challenge = await reader.readBytes(16);
-      final response = VncDesAuth.encryptVncChallenge(challenge, password);
+      var effectivePassword = password;
+      if (effectivePassword.isEmpty && onPasswordRequired != null) {
+        final entered = await onPasswordRequired();
+        if (entered == null) {
+          throw const RfbException('Đã hủy xác thực mật khẩu VNC.');
+        }
+        effectivePassword = entered;
+      }
+      final response =
+          VncDesAuth.encryptVncChallenge(challenge, effectivePassword);
       transport.send(response);
       await transport.flush();
     } else if (chosenType != RfbConstants.secNone) {

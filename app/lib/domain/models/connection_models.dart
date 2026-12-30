@@ -145,7 +145,7 @@ class SavedConnection {
 
   /// Human-readable target subtitle shown on address book cards.
   String get displayTarget => switch (mode) {
-        ConnectionMode.direct => '$host:$port',
+        ConnectionMode.direct => port == 5900 ? host : '$host::$port',
         ConnectionMode.relay =>
           'ID ${_formatRoomId(relayRoomId)}${relayServerUrl.isNotEmpty ? ' • ${_hostFromUrl(relayServerUrl)}' : ''}',
         ConnectionMode.demo => '127.0.0.1 (Máy chủ RFB mô phỏng nội bộ)',

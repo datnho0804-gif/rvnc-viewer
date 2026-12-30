@@ -14,7 +14,7 @@ class AddressBookViewModel extends ChangeNotifier {
   bool _isLoading = true;
   String _searchQuery = '';
   String _selectedGroup = 'Tất cả';
-  bool _isGridView = true;
+  bool _isGridView = false;
 
   bool get isLoading => _isLoading;
   String get searchQuery => _searchQuery;
@@ -110,18 +110,27 @@ class AddressBookViewModel extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Parses Quick Connect input into a [SavedConnection]:
+  /// Parses Quick Connect / RealVNC-style address input into a [SavedConnection]:
   /// - `demo` -> built-in Demo RFB Server
   /// - 9-digit Relay ID (`482-915-307` or `482915307`) -> Relay Internet mode
-  /// - `host`, `host:5901`, or `host:1` (VNC display number) -> Direct IP/LAN
-  SavedConnection? parseQuickConnect(String rawInput) {
+  /// - `host::port` (RealVNC double-colon exact TCP port, e.g. `192.0.2.1::80`)
+  /// - `host:display` (`< 100` -> `5900 + display`) or `host:port` (`>= 100`)
+  /// - `host` -> Direct IP/LAN on default port 5900
+  SavedConnection? parseQuickConnect(
+    String rawInput, {
+    String? customName,
+    String group = 'Chung',
+  }) {
     final text = rawInput.trim();
     if (text.isEmpty) return null;
+    final cleanCustomName = customName?.trim() ?? '';
 
     if (text.toLowerCase() == 'demo') {
       return SavedConnection(
         id: 'demo-local-rfb',
-        name: 'Máy tính mô phỏng (Demo RFB)',
+        name: cleanCustomName.isNotEmpty
+            ? cleanCustomName
+            : 'Máy tính mô phỏng (Demo RFB)',
         group: 'Dùng thử',
         mode: ConnectionMode.demo,
         host: '127.0.0.1',
@@ -135,9 +144,9 @@ class AddressBookViewModel extends ChangeNotifier {
     final digitsOnly = text.replaceAll(RegExp(r'[\s-]'), '');
     if (RegExp(r'^\d{9}$').hasMatch(digitsOnly)) {
       return SavedConnection(
-        id: 'quick-relay-$digitsOnly',
-        name: 'Relay $digitsOnly',
-        group: 'Relay Internet',
+        id: 'conn-relay-$digitsOnly-${DateTime.now().millisecondsSinceEpoch}',
+        name: cleanCustomName.isNotEmpty ? cleanCustomName : 'Relay $digitsOnly',
+        group: group == 'Chung' ? 'Relay Internet' : group,
         mode: ConnectionMode.relay,
         relayServerUrl: settings.defaultRelayUrl,
         relayRoomId: digitsOnly,
@@ -145,22 +154,35 @@ class AddressBookViewModel extends ChangeNotifier {
       );
     }
 
-    // Direct IP / Hostname with optional :port or :displayNumber
+    // Direct IP / Hostname with RealVNC `::port`, `:display`, or `:port`
     var host = text;
     var port = 5900;
-    final colonIdx = text.lastIndexOf(':');
-    if (colonIdx > 0 && !text.contains(']')) {
-      final maybePort = int.tryParse(text.substring(colonIdx + 1));
-      if (maybePort != null && maybePort >= 0 && maybePort <= 65535) {
-        host = text.substring(0, colonIdx);
-        port = maybePort < 100 ? (5900 + maybePort) : maybePort;
+    final doubleColonIdx = text.lastIndexOf('::');
+    if (doubleColonIdx > 0) {
+      final maybePort = int.tryParse(text.substring(doubleColonIdx + 2).trim());
+      if (maybePort != null && maybePort >= 1 && maybePort <= 65535) {
+        host = text.substring(0, doubleColonIdx).trim();
+        port = maybePort;
+      }
+    } else {
+      final colonIdx = text.lastIndexOf(':');
+      if (colonIdx > 0 && !text.contains(']')) {
+        final maybePort = int.tryParse(text.substring(colonIdx + 1).trim());
+        if (maybePort != null && maybePort >= 0 && maybePort <= 65535) {
+          host = text.substring(0, colonIdx).trim();
+          port = maybePort < 100 ? (5900 + maybePort) : maybePort;
+        }
       }
     }
 
+    if (host.isEmpty) return null;
+
     return SavedConnection(
-      id: 'quick-${host}_$port',
-      name: '$host:$port',
-      group: 'Kết nối nhanh',
+      id: 'conn-${host}_${port}_${DateTime.now().millisecondsSinceEpoch}',
+      name: cleanCustomName.isNotEmpty
+          ? cleanCustomName
+          : (port == 5900 ? host : '$host::$port'),
+      group: group,
       mode: ConnectionMode.direct,
       host: host,
       port: port,

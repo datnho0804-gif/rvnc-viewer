@@ -240,6 +240,27 @@ void main() {
         }
       },
     );
+
+    test(
+      'prompts for password via onPasswordRequired when initial password is empty',
+      () async {
+        var prompted = false;
+        final transport =
+            await DirectTcpRfbTransport.connect('127.0.0.1', port);
+        final client = RfbClient();
+        final stats = await client.connect(
+          transport: transport,
+          password: '',
+          onPasswordRequired: () async {
+            prompted = true;
+            return 'demo';
+          },
+        );
+        expect(prompted, isTrue);
+        expect(stats.width, 960);
+        await client.disconnect(notify: false);
+      },
+    );
   });
 
   group('AddressBookViewModel Quick Connect & Filtering', () {
@@ -254,7 +275,7 @@ void main() {
 
     tearDown(() => vm.dispose());
 
-    test('parses IP, display number, 9-digit Relay ID, and demo keyword', () {
+    test('parses IP, RealVNC ::port, display number, 9-digit Relay ID, and demo keyword', () {
       final demo = vm.parseQuickConnect('demo');
       expect(demo?.mode, ConnectionMode.demo);
 
@@ -262,6 +283,19 @@ void main() {
       expect(directDefault?.mode, ConnectionMode.direct);
       expect(directDefault?.host, '192.168.1.25');
       expect(directDefault?.port, 5900);
+
+      final doubleColonLow = vm.parseQuickConnect(
+        '192.0.2.1::80',
+        customName: 'X600',
+      );
+      expect(doubleColonLow?.host, '192.0.2.1');
+      expect(doubleColonLow?.port, 80);
+      expect(doubleColonLow?.name, 'X600');
+      expect(doubleColonLow?.displayTarget, '192.0.2.1::80');
+
+      final doubleColonStd = vm.parseQuickConnect('192.168.1.10::5900');
+      expect(doubleColonStd?.host, '192.168.1.10');
+      expect(doubleColonStd?.port, 5900);
 
       final displayPort = vm.parseQuickConnect('10.0.0.5:2');
       expect(displayPort?.port, 5902);

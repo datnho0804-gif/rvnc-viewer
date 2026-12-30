@@ -10,8 +10,9 @@ import '../../settings/views/relay_guide_screen.dart';
 import '../../viewer/views/viewer_screen.dart';
 import '../view_models/address_book_view_model.dart';
 import 'connection_editor_sheet.dart';
+import 'quick_new_connection_dialog.dart';
 
-/// Main RVNC Viewer Address Book screen modeled after RealVNC Viewer.
+/// Main HP Viewer Address Book screen modeled after RealVNC Viewer.
 class AddressBookScreen extends StatefulWidget {
   const AddressBookScreen({
     super.key,
@@ -36,6 +37,39 @@ class _AddressBookScreenState extends State<AddressBookScreen> {
     _quickConnectCtrl.dispose();
     _searchCtrl.dispose();
     super.dispose();
+  }
+
+  Future<void> _openQuickCreateDialog() async {
+    final result = await showDialog<QuickNewConnectionResult>(
+      context: context,
+      builder: (_) => const QuickNewConnectionDialog(),
+    );
+    if (!mounted || result == null) return;
+
+    if (result is OpenAdvancedEditor) {
+      final draft = result.address.isNotEmpty
+          ? widget.viewModel.parseQuickConnect(
+              result.address,
+              customName: result.name,
+            )
+          : null;
+      await _openEditor(draft);
+      return;
+    }
+
+    if (result is QuickCreateEntry) {
+      final parsed = widget.viewModel.parseQuickConnect(
+        result.address,
+        customName: result.name,
+      );
+      if (parsed == null) return;
+      if (parsed.mode != ConnectionMode.demo) {
+        await widget.viewModel.saveConnection(parsed);
+      }
+      if (result.connectImmediately && mounted) {
+        await _connectTo(parsed);
+      }
+    }
   }
 
   Future<void> _openEditor([SavedConnection? existing]) async {
@@ -181,7 +215,7 @@ class _AddressBookScreenState extends State<AddressBookScreen> {
                   )
                 : const Row(
                     children: <Widget>[
-                      RvncLogo(size: 32),
+                      RvncLogo(size: 30, wide: true),
                       SizedBox(width: 10),
                       Text(
                         'HP Viewer',
@@ -241,7 +275,7 @@ class _AddressBookScreenState extends State<AddressBookScreen> {
                               onSubmitted: (_) => _handleQuickConnect(),
                               decoration: const InputDecoration(
                                 hintText:
-                                    'IP:5900, mã Relay 9 số hoặc "demo"...',
+                                    '192.0.2.1::80, mã Relay 9 số hoặc "demo"...',
                                 prefixIcon: Icon(Icons.bolt_rounded),
                               ),
                             ),
@@ -321,10 +355,13 @@ class _AddressBookScreenState extends State<AddressBookScreen> {
                     ),
                   ],
                 ),
-          floatingActionButton: FloatingActionButton.extended(
-            onPressed: () => _openEditor(),
-            icon: const Icon(Icons.add_rounded),
-            label: const Text('Thêm máy'),
+          floatingActionButton: FloatingActionButton(
+            tooltip: 'Kết nối mới',
+            backgroundColor: const Color(0xFF1E8E3E),
+            foregroundColor: Colors.white,
+            shape: const CircleBorder(),
+            onPressed: _openQuickCreateDialog,
+            child: const Icon(Icons.add_rounded, size: 30),
           ),
         );
       },
@@ -338,7 +375,7 @@ class _AddressBookScreenState extends State<AddressBookScreen> {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: <Widget>[
-            const RvncLogo(size: 64),
+            const RvncLogo(size: 58, wide: true),
             const SizedBox(height: 16),
             Text(
               'Không tìm thấy máy tính phù hợp',
@@ -349,7 +386,7 @@ class _AddressBookScreenState extends State<AddressBookScreen> {
             ),
             const SizedBox(height: 8),
             const Text(
-              'Nhấn "Thêm máy" để lưu máy chủ VNC LAN/Relay hoặc gõ "demo" vào ô kết nối nhanh.',
+              'Nhấn nút "+" để thêm máy nhanh (IP::cổng) hoặc gõ "demo" vào ô kết nối nhanh.',
               textAlign: TextAlign.center,
             ),
           ],
@@ -546,12 +583,12 @@ class _ConnectionListTile extends StatelessWidget {
       clipBehavior: Clip.antiAlias,
       child: ListTile(
         onTap: onConnect,
-        contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+        contentPadding: const EdgeInsets.fromLTRB(12, 6, 4, 6),
         leading: ClipRRect(
           borderRadius: BorderRadius.circular(10),
           child: SizedBox(
-            width: 66,
-            height: 48,
+            width: 72,
+            height: 52,
             child: hasThumb
                 ? Image.file(thumbFile, fit: BoxFit.cover)
                 : _PreviewPlaceholder(mode: connection.mode, compact: true),
@@ -591,11 +628,26 @@ class _ConnectionListTile extends StatelessWidget {
           overflow: TextOverflow.ellipsis,
         ),
         isThreeLine: true,
-        trailing: _CardMenuButton(
-          onConnect: onConnect,
-          onEdit: onEdit,
-          onDuplicate: onDuplicate,
-          onDelete: onDelete,
+        trailing: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            IconButton(
+              tooltip: 'Thông tin & chỉnh sửa',
+              visualDensity: VisualDensity.compact,
+              icon: const Icon(
+                Icons.info_rounded,
+                color: AppTheme.primaryBlue,
+                size: 24,
+              ),
+              onPressed: onEdit,
+            ),
+            _CardMenuButton(
+              onConnect: onConnect,
+              onEdit: onEdit,
+              onDuplicate: onDuplicate,
+              onDelete: onDelete,
+            ),
+          ],
         ),
       ),
     );

@@ -60,10 +60,87 @@ class _ViewerScreenState extends State<ViewerScreen> {
       connection: widget.connection,
       repository: widget.repository,
       runtimePassword: widget.runtimePassword,
+      onPasswordPrompt: _promptVncPassword,
     );
     _vm.addListener(_onViewModelChanged);
     _vm.connect();
     SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
+  }
+
+  Future<PasswordPromptResult?> _promptVncPassword(String machineName) async {
+    if (!mounted) return null;
+    final passCtrl = TextEditingController();
+    var remember = true;
+    var obscure = true;
+
+    final result = await showDialog<PasswordPromptResult>(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) => AlertDialog(
+          title: const Text('Yêu cầu xác thực VNC'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              Text(
+                'Nhập mật khẩu để kết nối tới "$machineName":',
+                style: Theme.of(ctx).textTheme.bodyMedium,
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: passCtrl,
+                obscureText: obscure,
+                autofocus: true,
+                decoration: InputDecoration(
+                  labelText: 'Mật khẩu VNC',
+                  suffixIcon: IconButton(
+                    icon: Icon(
+                      obscure
+                          ? Icons.visibility_outlined
+                          : Icons.visibility_off_outlined,
+                    ),
+                    onPressed: () => setDialogState(() => obscure = !obscure),
+                  ),
+                ),
+                onSubmitted: (_) => Navigator.of(ctx).pop(
+                  PasswordPromptResult(
+                    password: passCtrl.text,
+                    remember: remember,
+                  ),
+                ),
+              ),
+              const SizedBox(height: 6),
+              CheckboxListTile(
+                contentPadding: EdgeInsets.zero,
+                controlAffinity: ListTileControlAffinity.leading,
+                title: const Text('Nhớ mật khẩu cho lần sau'),
+                value: remember,
+                onChanged: (v) =>
+                    setDialogState(() => remember = v ?? true),
+              ),
+            ],
+          ),
+          actions: <Widget>[
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(),
+              child: const Text('HỦY'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.of(ctx).pop(
+                PasswordPromptResult(
+                  password: passCtrl.text,
+                  remember: remember,
+                ),
+              ),
+              child: const Text('TIẾP TỤC'),
+            ),
+          ],
+        ),
+      ),
+    );
+    passCtrl.dispose();
+    return result;
   }
 
   @override
@@ -677,7 +754,7 @@ class _ViewerScreenState extends State<ViewerScreen> {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: <Widget>[
-            const RvncLogo(size: 68),
+            const RvncLogo(size: 64, wide: true),
             const SizedBox(height: 20),
             const SizedBox(
               width: 34,

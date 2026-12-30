@@ -21,12 +21,20 @@ class ScreenshotCaptureResult {
   final File? savedFile;
 }
 
+/// User response when a VNC server challenges for a password during handshake.
+class PasswordPromptResult {
+  const PasswordPromptResult({required this.password, this.remember = true});
+  final String password;
+  final bool remember;
+}
+
 /// ViewModel managing a single live VNC / Relay / Demo remote desktop session.
 class ViewerViewModel extends ChangeNotifier {
   ViewerViewModel({
     required this.connection,
     required ConnectionRepository repository,
     String? runtimePassword,
+    this.onPasswordPrompt,
   })  : _repository = repository,
         _runtimePassword = runtimePassword ?? connection.password,
         _quality = connection.quality,
@@ -38,6 +46,8 @@ class ViewerViewModel extends ChangeNotifier {
   final SavedConnection connection;
   final ConnectionRepository _repository;
   final String _runtimePassword;
+  final Future<PasswordPromptResult?> Function(String machineName)?
+      onPasswordPrompt;
 
   RfbClient? _client;
   DemoVncServer? _demoServer;
@@ -186,6 +196,21 @@ class ViewerViewModel extends ChangeNotifier {
                 _runtimePassword.isEmpty
             ? 'demo'
             : _runtimePassword,
+        onPasswordRequired: onPasswordPrompt == null
+            ? null
+            : () async {
+                final res = await onPasswordPrompt!(connection.name);
+                if (res == null) return null;
+                if (res.remember) {
+                  await _repository.upsertConnection(
+                    connection.copyWith(
+                      password: res.password,
+                      savePassword: true,
+                    ),
+                  );
+                }
+                return res.password;
+              },
         quality: _quality,
       );
 
