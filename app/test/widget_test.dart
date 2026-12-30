@@ -14,7 +14,7 @@ void main() {
     await tester.pumpAndSettle();
 
     // Header & default Demo card visible
-    expect(find.text('RVNC Viewer'), findsOneWidget);
+    expect(find.text('HP Viewer'), findsOneWidget);
     expect(find.text('Máy tính mô phỏng (Demo RFB)'), findsOneWidget);
     expect(find.text('Thêm máy'), findsOneWidget);
 

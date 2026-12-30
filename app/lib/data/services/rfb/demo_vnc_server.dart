@@ -16,7 +16,7 @@ import 'rfb_protocol.dart';
 class DemoVncServer {
   DemoVncServer({
     this.password = 'demo',
-    this.desktopName = 'RVNC Demo Workstation (Ubuntu X600)',
+    this.desktopName = 'HP Viewer Demo Workstation (Ubuntu X600)',
   });
 
   final String password;
@@ -182,7 +182,7 @@ class _DemoClientSession {
   int _dragOffsetY = 0;
 
   final List<String> _notepadLines = <String>[
-    'Chao mung den voi RVNC Viewer!',
+    'Chao mung den voi HP Viewer!',
     'Day la may chu VNC/RFB 3.8 that.',
     '',
     '- Thu mo ban phim dien thoai va go!',
@@ -538,7 +538,7 @@ class _DemoClientSession {
             _themeIndex = (_themeIndex + 1) % 3;
             _statusBanner = 'Da doi hinh nen tu menu chuot phai.';
           } else if (itemIdx == 1) {
-            _sendServerClipboard('Clipboard tu menu chuot phai Demo RVNC');
+            _sendServerClipboard('Clipboard tu menu chuot phai Demo HP Viewer');
             _statusBanner = 'Da gui Clipboard tu menu chuot phai.';
           } else {
             _notepadLines.add('[Click phai #$_clickCount]');
@@ -611,7 +611,7 @@ class _DemoClientSession {
         final now = DateTime.now();
         final ts =
             '${now.hour.toString().padLeft(2, '0')}:${now.minute.toString().padLeft(2, '0')}:${now.second.toString().padLeft(2, '0')}';
-        _sendServerClipboard('Xin chào từ máy tính Demo RVNC lúc $ts!');
+        _sendServerClipboard('Xin chào từ máy tính Demo HP Viewer lúc $ts!');
         _statusBanner = 'Da gui Clipboard ve dien thoai luc $ts!';
       case 'bell':
         _sendBell();
@@ -752,7 +752,7 @@ class _DemoClientSession {
 
     // Top status strip
     _fillRect(0, 0, _width, 28, 11, 18, 32);
-    _drawText(14, 8, 'RVNC DEMO DESKTOP  |  ${_width}x$_height  |  ${_pixelFormat.bitsPerPixel}-bit', 210, 228, 255, scale: 2);
+    _drawText(14, 8, 'HP VIEWER DEMO DESKTOP  |  ${_width}x$_height  |  ${_pixelFormat.bitsPerPixel}-bit', 210, 228, 255, scale: 2);
 
     // 2. Render windows in z-order
     for (final w in _windows) {
@@ -776,7 +776,7 @@ class _DemoClientSession {
     _fillRect(0, barY, _width, 44, 15, 23, 42);
     _fillRect(0, barY, _width, 1, 51, 65, 85);
     _fillRect(10, barY + 7, 74, 30, 28, 138, 248);
-    _drawText(22, barY + 15, 'RVNC', 255, 255, 255, scale: 2);
+    _drawText(34, barY + 15, 'HP', 255, 255, 255, scale: 2);
     _drawText(98, barY + 15, _statusBanner, 203, 213, 225, scale: 2);
 
     final now = DateTime.now();

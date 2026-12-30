@@ -239,7 +239,7 @@ class _RelayGuideScreenState extends State<RelayGuideScreen> {
                   ),
                   const SizedBox(height: 10),
                   const Text(
-                    '3. Nhập mã ID 9 số hiển thị trên Host Agent vào ô "Kết nối nhanh" ở màn hình chính RVNC Viewer để kết nối ngay!',
+                    '3. Nhập mã ID 9 số hiển thị trên Host Agent vào ô "Kết nối nhanh" ở màn hình chính HP Viewer để kết nối ngay!',
                     style: TextStyle(fontWeight: FontWeight.w500),
                   ),
                 ],

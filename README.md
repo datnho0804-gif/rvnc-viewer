@@ -1,6 +1,6 @@
-# RVNC Viewer (Android Flutter + Internet Relay)
+# HP Viewer (Android Flutter + Internet Relay)
 
-Ứng dụng điều khiển máy tính từ xa cho **Android (Flutter)** được xây dựng theo trải nghiệm của **RVNC Viewer / RealVNC Viewer**, hỗ trợ đồng thời **kết nối trực tiếp VNC/RFB qua IP/LAN**, **kết nối qua Internet không cần mở port bằng Relay + Host Agent**, và **máy chủ RFB mô phỏng (Demo)** tích hợp sẵn ngay trong app.
+Ứng dụng điều khiển máy tính từ xa cho **Android (Flutter)** được xây dựng theo trải nghiệm của **RealVNC / RVNC Viewer**, hỗ trợ đồng thời **kết nối trực tiếp VNC/RFB qua IP/LAN**, **kết nối qua Internet không cần mở port bằng Relay + Host Agent**, và **máy chủ RFB mô phỏng (Demo)** tích hợp sẵn ngay trong app.
 
 ## Tính năng chính
 
@@ -28,7 +28,7 @@
 
 ```text
 rvnc-viewer/
-├── app/                     # Ứng dụng Android (Flutter 3 / Dart 3)
+├── app/                     # Ứng dụng Android HP Viewer (Flutter 3 / Dart 3)
 │   ├── lib/
 │   │   ├── data/
 │   │   │   ├── repositories/
@@ -82,4 +82,4 @@ node src/host-agent.mjs \
   --secret mat-ma-phong-tuy-chon
 ```
 
-Host Agent sẽ in ra **Mã phòng Relay 9 số** (ví dụ `482-915-307`). Nhập mã này vào RVNC Viewer trên điện thoại Android để kết nối từ mọi nơi qua 4G/5G/Wi-Fi.
+Host Agent sẽ in ra **Mã phòng Relay 9 số** (ví dụ `482-915-307`). Nhập mã này vào **HP Viewer** trên điện thoại Android để kết nối từ mọi nơi qua 4G/5G/Wi-Fi.

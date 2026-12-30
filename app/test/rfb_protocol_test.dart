@@ -143,7 +143,7 @@ void main() {
 
         expect(stats.width, 960);
         expect(stats.height, 540);
-        expect(stats.desktopName, contains('RVNC Demo'));
+        expect(stats.desktopName, contains('HP Viewer Demo'));
 
         await firstFrame.future.timeout(const Duration(seconds: 5));
         expect(frameCount, greaterThanOrEqualTo(1));
@@ -155,7 +155,7 @@ void main() {
         await Future<void>.delayed(const Duration(milliseconds: 120));
 
         // 2. Send text, Ctrl+Alt+Del, Escape, and ClientCutText clipboard
-        client.sendText('Hello RVNC');
+        client.sendText('Hello HP Viewer');
         client.sendKeyCombo(const <int>[
           RfbKeySyms.controlL,
           RfbKeySyms.altL,
@@ -170,7 +170,7 @@ void main() {
         client.sendPointerEvent(620, 134, 0);
         final remoteClip =
             await clipboardCompleter.future.timeout(const Duration(seconds: 5));
-        expect(remoteClip, contains('Demo RVNC'));
+        expect(remoteClip, contains('Demo HP Viewer'));
 
         // 4. Click "Gui tin hieu chuong (RFB Bell)" -> center ~(620, 190)
         client.sendPointerEvent(620, 190, RfbConstants.buttonLeft);

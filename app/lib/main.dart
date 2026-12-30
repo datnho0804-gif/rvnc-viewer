@@ -51,7 +51,7 @@ class _RvncViewerAppState extends State<RvncViewerApp> {
       listenable: _addressBookViewModel,
       builder: (context, _) {
         return MaterialApp(
-          title: 'RVNC Viewer',
+          title: 'HP Viewer',
           debugShowCheckedModeBanner: false,
           theme: AppTheme.light(),
           darkTheme: AppTheme.dark(),

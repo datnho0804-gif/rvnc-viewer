@@ -84,7 +84,7 @@ class StorageService {
           .replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '_')
           .toLowerCase();
       final ts = DateTime.now().millisecondsSinceEpoch;
-      final file = File('${shotDir.path}/rvnc_${safeName}_$ts.png');
+      final file = File('${shotDir.path}/hp_viewer_${safeName}_$ts.png');
       await file.writeAsBytes(pngBytes, flush: true);
       return file;
     } catch (_) {

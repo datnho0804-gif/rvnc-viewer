@@ -184,7 +184,7 @@ class _AddressBookScreenState extends State<AddressBookScreen> {
                       RvncLogo(size: 32),
                       SizedBox(width: 10),
                       Text(
-                        'RVNC Viewer',
+                        'HP Viewer',
                         style: TextStyle(fontWeight: FontWeight.w800),
                       ),
                     ],
